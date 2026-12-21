@@ -1,0 +1,14 @@
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+
+# Node & Cloudflare Wrangler artifacts
+node_modules/
+.wrangler/
+dist/
+coverage/
+
+# OS & editor files
+.DS_Store
+*.log

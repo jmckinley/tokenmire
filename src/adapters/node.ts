@@ -1,0 +1,170 @@
+import http from 'node:http';
+import { Readable } from 'node:stream';
+import type { ReadableStream as WebReadableStream } from 'node:stream/web';
+import { TarpitEngine } from '../core/tarpit-engine.ts';
+import type { TarpitConfig, TarpitEvent } from '../core/types.ts';
+
+const MAX_CAPTURED_BODY_BYTES = 4096;
+
+function safeParseNodeUrl(req: http.IncomingMessage): URL {
+  const rawPath = '/' + (req.url ?? '/').replace(/^\/+/, '');
+  const rawHost = req.headers.host ?? 'localhost';
+  try {
+    return new URL(rawPath, `http://${rawHost}`);
+  } catch {
+    return new URL(rawPath, 'http://localhost');
+  }
+}
+
+async function readLimitedNodeBody(req: http.IncomingMessage, maxBytes: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    const remaining = maxBytes - total;
+    if (remaining <= 0) break;
+    chunks.push(buf.length <= remaining ? buf : buf.subarray(0, remaining));
+    total += Math.min(buf.length, remaining);
+    if (total >= maxBytes) break;
+  }
+  return chunks.length > 0 ? Buffer.concat(chunks) : Buffer.alloc(0);
+}
+
+async function nodeReqToWebRequest(
+  req: http.IncomingMessage,
+  url: URL,
+  signal: AbortSignal,
+): Promise<Request> {
+  const method = (req.method ?? 'GET').toUpperCase();
+  const headers = new Headers();
+  for (const [k, v] of Object.entries(req.headers)) {
+    if (Array.isArray(v)) {
+      for (const item of v) headers.append(k, item);
+    } else if (v !== undefined) {
+      headers.set(k, v);
+    }
+  }
+
+  let body: Buffer | undefined;
+  if (method !== 'GET' && method !== 'HEAD') {
+    const limited = await readLimitedNodeBody(req, MAX_CAPTURED_BODY_BYTES);
+    if (limited.length > 0) {
+      body = limited;
+    }
+  }
+
+  return new Request(url.toString(), { method, headers, body, signal });
+}
+
+async function sendWebResponse(res: http.ServerResponse, webRes: Response): Promise<void> {
+  res.statusCode = webRes.status;
+  webRes.headers.forEach((value, key) => {
+    res.setHeader(key, value);
+  });
+
+  if (!webRes.body) {
+    res.end();
+    return;
+  }
+
+  const nodeStream = Readable.fromWeb(webRes.body as unknown as WebReadableStream);
+  await new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      res.off('close', onClose);
+      res.off('error', onClose);
+    };
+    const onClose = () => {
+      cleanup();
+      nodeStream.destroy();
+      resolve();
+    };
+    res.once('close', onClose);
+    res.once('error', onClose);
+    nodeStream.once('error', (err) => {
+      cleanup();
+      reject(err);
+    });
+    nodeStream.once('end', () => {
+      cleanup();
+      resolve();
+    });
+    nodeStream.pipe(res);
+  });
+}
+
+/**
+ * Drop-in Connect/Express-compatible middleware.
+ * Pre-checks URL before reading req body so legitimate POST/PUT routes pass through untouched.
+ */
+export function createTarpitMiddleware(
+  config: TarpitConfig,
+  options?: { onEvent?: (event: TarpitEvent) => void; fetchFn?: typeof fetch },
+) {
+  const engine = new TarpitEngine(config, options);
+
+  return async (
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    next?: () => void,
+  ): Promise<void> => {
+    const url = safeParseNodeUrl(req);
+    const method = (req.method ?? 'GET').toUpperCase();
+
+    // Fast body-free pre-check: never consume req stream for non-decoy routes!
+    if (!engine.isDecoyCandidate(url, method)) {
+      if (next) {
+        next();
+        return;
+      }
+      res.statusCode = 404;
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.end('Not Found');
+      return;
+    }
+
+    const ac = new AbortController();
+    const onReqClose = () => ac.abort();
+    req.once('close', onReqClose);
+
+    try {
+      const webReq = await nodeReqToWebRequest(req, url, ac.signal);
+      const result = await engine.handle(webReq, {
+        remoteAddress: req.socket?.remoteAddress,
+      });
+
+      if (result.matched && result.response) {
+        await sendWebResponse(res, result.response);
+        return;
+      }
+
+      if (next) {
+        next();
+        return;
+      }
+
+      res.statusCode = 404;
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.end('Not Found');
+    } finally {
+      req.off('close', onReqClose);
+    }
+  };
+}
+
+export function createTarpitServer(
+  config: TarpitConfig,
+  options?: { onEvent?: (event: TarpitEvent) => void; fetchFn?: typeof fetch },
+): http.Server {
+  const middleware = createTarpitMiddleware(config, options);
+  return http.createServer((req, res) => {
+    void middleware(req, res).catch((err) => {
+      if (!res.headersSent) {
+        res.statusCode = 500;
+        res.end('Internal Error');
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+      console.error('[tokenmire] error:', err);
+    });
+  });
+}

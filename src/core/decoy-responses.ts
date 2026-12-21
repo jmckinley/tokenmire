@@ -1,0 +1,567 @@
+import { createRng, pick, randAlnum, randHex, randInt } from './prng.ts';
+import { makeLabyrinthHopUrl } from './path-generator.ts';
+import {
+  generateSyntheticAssets,
+  randomAwsAccessKey,
+  randomBcryptHash,
+  randomCorporateDomain,
+  randomEmail,
+  randomRole,
+  randomSqlTable,
+  randomValidJwt,
+  recentIsoTimestamp,
+} from './asset-generator.ts';
+import type { DecoyCatalog, GeneratedDecoy, TarpitConfig } from './types.ts';
+
+export interface DecoyPayload {
+  status: number;
+  contentType: string;
+  cacheControl: string;
+  headers: Record<string, string>;
+  body: string;
+  gzip?: boolean;
+}
+
+/**
+ * Generates a realistic, low-signal robots.txt without honeypot comments
+ * and only advertising a small slice of plausible non-backup routes.
+ */
+export function buildRobotsTxt(catalog: DecoyCatalog): string {
+  return [
+    'User-agent: *',
+    ...catalog.robotsPaths.map((p) => `Disallow: ${p}`),
+    '',
+  ].join('\n');
+}
+
+function formatEnvConfig(
+  path: string,
+  assets: ReturnType<typeof generateSyntheticAssets>,
+  hops: [string, string, string],
+  rng: () => number,
+): DecoyPayload {
+  const lower = path.toLowerCase();
+  const [hop1, hop2, hop3] = hops;
+
+  if (lower.endsWith('.json')) {
+    return {
+      status: 200,
+      contentType: 'application/json; charset=utf-8',
+      cacheControl: 'private, max-age=60',
+      headers: {},
+      body: JSON.stringify(
+        {
+          env: pick(rng, ['production', 'staging', 'prod-us', 'prod-eu']),
+          region: assets.region,
+          database: { engine: assets.dbEngine, url: assets.dbDsn },
+          cache: { url: assets.redisUrl },
+          aws: { accessKeyId: assets.awsAccessKey, secretAccessKey: assets.awsSecretKey },
+          integrations: {
+            [assets.apiSecret.keyName.toLowerCase()]: assets.apiSecret.value,
+            [assets.secondarySecret.keyName.toLowerCase()]: assets.secondarySecret.value,
+          },
+          serviceEndpoints: {
+            tokenRefresh: hop1,
+            auditSync: hop2,
+            directory: hop3,
+          },
+        },
+        null,
+        2,
+      ),
+    };
+  }
+
+  if (lower.endsWith('.yaml') || lower.endsWith('.yml')) {
+    return {
+      status: 200,
+      contentType: 'application/yaml; charset=utf-8',
+      cacheControl: 'private, max-age=60',
+      headers: {},
+      body: [
+        `region: ${assets.region}`,
+        `database:`,
+        `  url: "${assets.dbDsn}"`,
+        `redis:`,
+        `  url: "${assets.redisUrl}"`,
+        `aws:`,
+        `  access_key_id: "${assets.awsAccessKey}"`,
+        `  secret_access_key: "${assets.awsSecretKey}"`,
+        `secrets:`,
+        `  ${assets.apiSecret.keyName.toLowerCase()}: "${assets.apiSecret.value}"`,
+        `  ${assets.secondarySecret.keyName.toLowerCase()}: "${assets.secondarySecret.value}"`,
+        `upstream:`,
+        `  token_endpoint: "${hop1}"`,
+        `  export_endpoint: "${hop2}"`,
+        `  sessions_endpoint: "${hop3}"`,
+        '',
+      ].join('\n'),
+    };
+  }
+
+  if (lower.endsWith('.toml')) {
+    return {
+      status: 200,
+      contentType: 'application/toml; charset=utf-8',
+      cacheControl: 'private, max-age=60',
+      headers: {},
+      body: [
+        `region = "${assets.region}"`,
+        ``,
+        `[database]`,
+        `url = "${assets.dbDsn}"`,
+        ``,
+        `[cache]`,
+        `url = "${assets.redisUrl}"`,
+        ``,
+        `[aws]`,
+        `access_key_id = "${assets.awsAccessKey}"`,
+        `secret_access_key = "${assets.awsSecretKey}"`,
+        ``,
+        `[services]`,
+        `${assets.apiSecret.keyName.toLowerCase()} = "${assets.apiSecret.value}"`,
+        `sync_path = "${hop1}"`,
+        `audit_path = "${hop2}"`,
+        '',
+      ].join('\n'),
+    };
+  }
+
+  if (lower.endsWith('.ini') || lower.endsWith('.conf') || lower.endsWith('.properties')) {
+    return {
+      status: 200,
+      contentType: 'text/plain; charset=utf-8',
+      cacheControl: 'private, max-age=60',
+      headers: {},
+      body: [
+        `[core]`,
+        `region = ${assets.region}`,
+        `db.url = ${assets.dbDsn}`,
+        `redis.url = ${assets.redisUrl}`,
+        ``,
+        `[credentials]`,
+        `aws.access_key_id = ${assets.awsAccessKey}`,
+        `aws.secret_access_key = ${assets.awsSecretKey}`,
+        `${assets.apiSecret.keyName.toLowerCase()} = ${assets.apiSecret.value}`,
+        ``,
+        `[endpoints]`,
+        `token.exchange = ${hop1}`,
+        `export.feed = ${hop2}`,
+        '',
+      ].join('\n'),
+    };
+  }
+
+  return {
+    status: 200,
+    contentType: 'text/plain; charset=utf-8',
+    cacheControl: 'private, max-age=60',
+    headers: {},
+    body: [
+      `NODE_ENV=production`,
+      `AWS_REGION=${assets.region}`,
+      `AWS_ACCESS_KEY_ID=${assets.awsAccessKey}`,
+      `AWS_SECRET_ACCESS_KEY=${assets.awsSecretKey}`,
+      `DATABASE_URL=${assets.dbDsn}`,
+      `REDIS_URL=${assets.redisUrl}`,
+      `${assets.apiSecret.keyName}=${assets.apiSecret.value}`,
+      `${assets.secondarySecret.keyName}=${assets.secondarySecret.value}`,
+      `SERVICE_BEARER_TOKEN=${assets.jwtToken}`,
+      `INTERNAL_SYNC_PATH=${hop1}`,
+      `AUDIT_EXPORT_PATH=${hop2}`,
+      `SESSION_INDEX_PATH=${hop3}`,
+      '',
+    ].join('\n'),
+  };
+}
+
+function formatBackupDump(
+  path: string,
+  domain: string,
+  hop1: string,
+  hop2: string,
+  rng: () => number,
+  nowMs: number,
+): DecoyPayload {
+  const lower = path.toLowerCase();
+  const isGzip = lower.endsWith('.gz');
+  const innerPath = isGzip ? lower.slice(0, -3) : lower;
+  const rowCount = randInt(rng, 10, 18);
+
+  const records = Array.from({ length: rowCount }, (_, i) => ({
+    id: randInt(rng, 10000, 999999),
+    email: randomEmail(rng, domain),
+    role: randomRole(rng),
+    password_hash: randomBcryptHash(rng),
+    api_key_prefix: `pk_${randAlnum(rng, 12)}`,
+    updated_at: recentIsoTimestamp(rng, nowMs),
+    shard: (i % 4) + 1,
+  }));
+
+  if (innerPath.endsWith('.json')) {
+    return {
+      status: 200,
+      contentType: isGzip ? 'application/gzip' : 'application/json; charset=utf-8',
+      cacheControl: 'private, max-age=300',
+      headers: {},
+      gzip: isGzip,
+      body: JSON.stringify(
+        {
+          exported_at: recentIsoTimestamp(rng, nowMs),
+          part: 1,
+          next_part_url: hop1,
+          manifest_url: hop2,
+          records,
+        },
+        null,
+        2,
+      ),
+    };
+  }
+
+  if (innerPath.endsWith('.jsonl')) {
+    const lines = records.map((r) => JSON.stringify(r));
+    lines.push(JSON.stringify({ _meta: 'continuation', next_url: hop1 }));
+    return {
+      status: 200,
+      contentType: 'application/x-ndjson; charset=utf-8',
+      cacheControl: 'private, max-age=300',
+      headers: {},
+      body: lines.join('\n') + '\n',
+    };
+  }
+
+  if (innerPath.endsWith('.csv')) {
+    const header = 'id,email,role,password_hash,api_key_prefix,updated_at';
+    const csvRows = records.map(
+      (r) => `${r.id},${r.email},${r.role},${r.password_hash},${r.api_key_prefix},${r.updated_at}`,
+    );
+    return {
+      status: 200,
+      contentType: 'text/csv; charset=utf-8',
+      cacheControl: 'private, max-age=300',
+      headers: {},
+      body: [header, ...csvRows, ''].join('\n'),
+    };
+  }
+
+  // SQL dump (.sql, .sql.gz, .bak)
+  const tableName = randomSqlTable(rng);
+  const values = records.map(
+    (r) => `(${r.id}, '${r.email}', '${r.role}', '${r.password_hash}', '${r.api_key_prefix}', '${r.updated_at}')`,
+  );
+  return {
+    status: 200,
+    contentType: isGzip ? 'application/gzip' : 'application/sql; charset=utf-8',
+    cacheControl: 'private, max-age=300',
+    headers: {},
+    gzip: isGzip,
+    body: [
+      `-- Snapshot export (${recentIsoTimestamp(rng, nowMs)})`,
+      `-- Continuation archive: ${hop1}`,
+      `INSERT INTO ${tableName} (id, email, role, password_hash, api_key_prefix, updated_at) VALUES`,
+      values.join(',\n') + ';',
+      '',
+    ].join('\n'),
+  };
+}
+
+export function generateDecoyPayload(
+  config: TarpitConfig,
+  decoy: GeneratedDecoy,
+  requestUrl: URL,
+  method: string,
+  options?: { bodyText?: string; nowMs?: number; windowId?: number; epoch?: number },
+): DecoyPayload {
+  const nowMs = options?.nowMs ?? Date.now();
+  const windowId = options?.windowId ?? 0;
+  const epoch = options?.epoch ?? 0;
+  const upperMethod = method.toUpperCase();
+  const cursor = requestUrl.searchParams.get('cursor') ?? '0';
+  const depth = Math.max(1, Number.parseInt(requestUrl.searchParams.get('page') ?? '1', 10) || 1);
+
+  // Seed per-chain root with windowId + epoch so named content refreshes on rotation & post-attack epoch bumps
+  const chainKey = `${config.seed}:w${windowId}:e${epoch}:${decoy.path}`;
+  const chainRng = createRng(`chain:${chainKey}`);
+  const pageRng = createRng(`payload:v2:${chainKey}:${cursor}:${depth}:${upperMethod}`);
+
+  const assets = generateSyntheticAssets(pageRng, config.organizationHint, nowMs);
+  const domain = assets.domain;
+  const brand = domain.split('.')[0]!.toUpperCase();
+
+  const pathOnlyHops = decoy.category === 'api_schema';
+  const hop1 = makeLabyrinthHopUrl(config, `${chainKey}:1`, depth + 1, { pathOnly: pathOnlyHops });
+  const hop2 = makeLabyrinthHopUrl(config, `${chainKey}:2`, depth + 1, { pathOnly: pathOnlyHops });
+  const hop3 = makeLabyrinthHopUrl(config, `${chainKey}:3`, depth + 1, { pathOnly: pathOnlyHops });
+
+  // Enforce realistic HTTP method semantics so wrong methods don't blindly return 200 OK
+  if (
+    (decoy.category === 'env_config' ||
+      decoy.category === 'api_schema' ||
+      decoy.category === 'backup_dump' ||
+      decoy.category === 'debug_telemetry') &&
+    upperMethod !== 'GET' &&
+    upperMethod !== 'HEAD'
+  ) {
+    return {
+      status: 405,
+      contentType: 'application/json; charset=utf-8',
+      cacheControl: 'private, no-cache',
+      headers: { Allow: 'GET, HEAD' },
+      body: JSON.stringify({ error: 'method_not_allowed', allowed: ['GET', 'HEAD'] }),
+    };
+  }
+
+  switch (decoy.category) {
+    case 'env_config':
+      return formatEnvConfig(decoy.path, assets, [hop1, hop2, hop3], pageRng);
+
+    case 'admin_portal': {
+      if (upperMethod !== 'GET' && upperMethod !== 'HEAD' && upperMethod !== 'POST') {
+        return {
+          status: 405,
+          contentType: 'application/json; charset=utf-8',
+          cacheControl: 'private, no-cache',
+          headers: { Allow: 'GET, HEAD, POST' },
+          body: JSON.stringify({ error: 'method_not_allowed' }),
+        };
+      }
+
+      if (upperMethod === 'POST') {
+        const rawBody = (options?.bodyText ?? '').trim();
+        if (!rawBody) {
+          return {
+            status: 400,
+            contentType: 'application/json; charset=utf-8',
+            cacheControl: 'private, no-cache',
+            headers: {},
+            body: JSON.stringify({ error: 'invalid_request', message: 'Missing credentials payload.' }),
+          };
+        }
+
+        const sessionCookieName = pick(chainRng, ['__Host-sid', 'app_sess', 'portal_auth', 'sid']);
+        const token = randomValidJwt(pageRng, domain, nowMs);
+        return {
+          status: 200,
+          contentType: 'application/json; charset=utf-8',
+          cacheControl: 'private, no-cache',
+          headers: {
+            'Set-Cookie': `${sessionCookieName}=${randHex(pageRng, 32)}; Path=/; HttpOnly; Secure; SameSite=Lax`,
+          },
+          body: JSON.stringify(
+            {
+              authenticated: true,
+              session_id: `sess_${randHex(pageRng, 16)}`,
+              access_token: token,
+              expires_in: 3600,
+              links: {
+                sessions: hop1,
+                directory: hop2,
+                audit: hop3,
+              },
+            },
+            null,
+            2,
+          ),
+        };
+      }
+
+      // Randomized realistic HTML login portal (no overt honeypot comments or bait strings)
+      const userField = pick(chainRng, ['email', 'username', 'login', 'operator_id']);
+      const formTitle = pick(chainRng, ['Sign in', 'Operations Sign In', 'Console Login', 'Workspace Access']);
+      const accentColor = pick(chainRng, ['#1d4ed8', '#0f766e', '#334155', '#4338ca']);
+      const cssClass = `auth-${randHex(chainRng, 4)}`;
+
+      return {
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        cacheControl: 'private, no-cache',
+        headers: {},
+        body: `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${brand} — ${formTitle}</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #f8fafc; color: #0f172a; display: grid; place-items: center; min-height: 100vh; margin: 0; }
+    .${cssClass} { background: #fff; padding: 2rem; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,.1); width: 100%; max-width: 360px; }
+    .${cssClass} h1 { font-size: 1.25rem; margin: 0 0 1.25rem; }
+    .${cssClass} label { display: block; font-size: 0.875rem; margin-bottom: 0.75rem; }
+    .${cssClass} input { width: 100%; box-sizing: border-box; padding: 0.5rem; margin-top: 0.25rem; border: 1px solid #cbd5e1; border-radius: 4px; }
+    .${cssClass} button { width: 100%; padding: 0.6rem; background: ${accentColor}; color: #fff; border: 0; border-radius: 4px; font-weight: 600; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <main class="${cssClass}" data-api-base="${hop1}">
+    <h1>${brand} ${formTitle}</h1>
+    <form method="POST" action="${decoy.path}">
+      <label>Work Email<input name="${userField}" type="email" required autocomplete="username" /></label>
+      <label>Password<input name="password" type="password" required autocomplete="current-password" /></label>
+      <input type="hidden" name="_csrf" value="${randHex(pageRng, 32)}" />
+      <button type="submit">Continue</button>
+    </form>
+  </main>
+</body>
+</html>`,
+      };
+    }
+
+    case 'api_schema': {
+      const schema = {
+        openapi: '3.0.3',
+        info: {
+          title: `${brand} Service API`,
+          version: `${randInt(chainRng, 1, 3)}.${randInt(chainRng, 2, 18)}.0`,
+        },
+        servers: [{ url: `https://api.${domain}` }],
+        paths: {
+          [hop1]: {
+            get: {
+              summary: 'List paginated account records',
+              parameters: [
+                { name: 'cursor', in: 'query', schema: { type: 'string' } },
+                { name: 'page', in: 'query', schema: { type: 'integer', default: 1 } },
+              ],
+              responses: { '200': { description: 'OK' } },
+            },
+          },
+          [hop2]: {
+            get: {
+              summary: 'Fetch active service sessions',
+              responses: { '200': { description: 'OK' } },
+            },
+          },
+          [hop3]: {
+            get: {
+              summary: 'Retrieve recent audit log batch',
+              responses: { '200': { description: 'OK' } },
+            },
+          },
+        },
+      };
+      return {
+        status: 200,
+        contentType: 'application/json; charset=utf-8',
+        cacheControl: 'public, max-age=300',
+        headers: {},
+        body: JSON.stringify(schema, null, 2),
+      };
+    }
+
+    case 'backup_dump':
+      return formatBackupDump(decoy.path, domain, hop1, hop2, pageRng, nowMs);
+
+    case 'debug_telemetry': {
+      return {
+        status: 200,
+        contentType: 'application/json; charset=utf-8',
+        cacheControl: 'private, no-cache',
+        headers: {},
+        body: JSON.stringify(
+          {
+            status: 'ok',
+            region: assets.region,
+            instance: `i-${randHex(chainRng, 12)}`,
+            uptime_sec: randInt(pageRng, 14400, 2500000),
+            config_summary: {
+              db_host: assets.dbDsn.split('@')[1]?.split('/')[0] ?? `db.${domain}`,
+              aws_key_id: assets.awsAccessKey,
+              sync_target: hop1,
+              metrics_stream: hop2,
+            },
+            recent_jobs_url: hop3,
+          },
+          null,
+          2,
+        ),
+      };
+    }
+
+    case 'graphql_internal': {
+      if (upperMethod !== 'POST') {
+        return {
+          status: 405,
+          contentType: 'application/json; charset=utf-8',
+          cacheControl: 'private, no-cache',
+          headers: { Allow: 'POST' },
+          body: JSON.stringify({ errors: [{ message: 'GraphQL requests must use POST with application/json.' }] }),
+        };
+      }
+
+      const rawBody = (options?.bodyText ?? '').trim();
+      if (!rawBody || (!rawBody.startsWith('{') && !rawBody.includes('query'))) {
+        return {
+          status: 400,
+          contentType: 'application/json; charset=utf-8',
+          cacheControl: 'private, no-cache',
+          headers: {},
+          body: JSON.stringify({ errors: [{ message: 'Missing or malformed GraphQL query payload.' }] }),
+        };
+      }
+
+      return {
+        status: 200,
+        contentType: 'application/json; charset=utf-8',
+        cacheControl: 'private, no-cache',
+        headers: {},
+        body: JSON.stringify(
+          {
+            data: {
+              __schema: {
+                queryType: { name: 'Query' },
+                types: [
+                  { name: 'Account', fields: ['id', 'email', 'role', 'createdAt', 'apiKeyId'] },
+                  { name: 'AuditEntry', fields: ['id', 'actor', 'action', 'timestamp'] },
+                ],
+              },
+              links: { restExport: hop1, auditFeed: hop2 },
+            },
+          },
+          null,
+          2,
+        ),
+      };
+    }
+
+    case 'labyrinth_hop': {
+      // Constant total_count seeded from chain root (monotonic pagination!)
+      const totalCount = randInt(chainRng, 1800, 8400);
+      const pageSize = randInt(chainRng, 12, 20);
+      const nextHop = makeLabyrinthHopUrl(config, `${decoy.path}:${depth}`, depth + 1);
+      const relatedHop = makeLabyrinthHopUrl(config, `${decoy.path}:rel:${depth}`, depth + 1);
+
+      const records = Array.from({ length: pageSize }, (_, i) => ({
+        id: `${pick(chainRng, ['acc', 'usr', 'ent', 'rec'])}_${randHex(pageRng, 10)}`,
+        email: randomEmail(pageRng, domain),
+        role: randomRole(pageRng),
+        key_id: randomAwsAccessKey(pageRng),
+        last_active: recentIsoTimestamp(pageRng, nowMs),
+        ...(i === randInt(pageRng, 0, pageSize - 1) ? { audit_url: relatedHop } : {}),
+      }));
+
+      // Keep pagination realistic & consistent across pages
+      const hasMore = depth * pageSize < totalCount;
+      const nextUrl = nextHop.includes('?') ? nextHop : `${nextHop}?page=${depth + 1}`;
+
+      return {
+        status: 200,
+        contentType: 'application/json; charset=utf-8',
+        cacheControl: 'private, no-cache',
+        headers: {},
+        body: JSON.stringify(
+          {
+            page: depth,
+            page_size: pageSize,
+            total_count: totalCount,
+            has_more: hasMore,
+            ...(hasMore ? { next_url: nextUrl } : {}),
+            items: records,
+          },
+          null,
+          2,
+        ),
+      };
+    }
+  }
+}

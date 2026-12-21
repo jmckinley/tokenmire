@@ -1,0 +1,34 @@
+name = "tokenmire"
+main = "src/adapters/cloudflare.ts"
+compatibility_date = "2026-12-01"
+
+[vars]
+# REQUIRED: Change this to a unique secret per deployment (or use `wrangler secret put TARPIT_SEED`)
+TARPIT_SEED = "change-me-to-a-unique-deployment-seed"
+# Optional: company/app prefix to blend decoys into your naming conventions
+# TARPIT_ORG_HINT = "acme"
+# Auto-rotate generated paths every 24h (previous window remains valid for graceful overlap)
+ROTATION_WINDOW_HOURS = "24"
+DECOYS_PER_CATEGORY = "6"
+# Realistic TTFB jitter + bursty chunking
+BASE_TTFB_MS = "350"
+DRIP_DELAY_MS = "180"
+DRIP_CHUNKS = "5"
+MAX_CONCURRENT_PER_IP = "4"
+# Alerting (auto-detects Slack, Discord, PagerDuty, or generic SIEM JSON)
+# ALERT_WEBHOOK_URL = "https://hooks.slack.com/services/..."
+# ALERT_FORMAT = "auto"
+# Optional AI Decoy Synthesizer (nimble, cached, hourly-budget-capped)
+# AI_PROVIDER = "gemini" # or "openai"
+# AI_MODEL = "gemini-2.5-flash-lite"
+# AI_BUSINESS_CONTEXT = "B2B SaaS payments & invoicing platform"
+# AI_MAX_CALLS_PER_HOUR = "30"
+# Put AI_API_KEY in Wrangler secrets: `npx wrangler secret put AI_API_KEY`
+# Optional upstream origin to proxy legitimate non-decoy traffic to
+# UPSTREAM_ORIGIN = "https://your-real-app.example.com"
+# Stealth Live Dashboard & Pull SIEM Feeds (disabled / 404 unless DASHBOARD_TOKEN is set via wrangler secret)
+ADMIN_PATH_PREFIX = "/_tarpit"
+# Optional Push SIEM Forwarding (Splunk HEC, Sentinel DCR, Datadog Logs, Cribl)
+# SIEM_PUSH_URL = "https://splunk.example.com:8088/services/collector/raw"
+# SIEM_PUSH_FORMAT = "ecs" # ecs | cef | ndjson
+# Put SIEM_PUSH_TOKEN and DASHBOARD_TOKEN in Wrangler secrets!

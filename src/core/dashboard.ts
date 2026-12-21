@@ -1,0 +1,325 @@
+import {
+  formatCanaryFeed,
+  formatCefFeed,
+  formatEcsNdjson,
+  formatIocBlocklist,
+  formatNdjson,
+  formatOcsfNdjson,
+  formatStixBundle,
+} from './siem.ts';
+import type { TelemetryStore } from './siem.ts';
+import type { AlertSeverity, AttackerSessionSummary, CanaryArtifact, TarpitConfig } from './types.ts';
+
+/**
+ * Constant-time token equality (fixed-length padded comparison so length doesn't short-circuit).
+ */
+function safeTokenEqual(a: string, b: string): boolean {
+  const maxLen = Math.max(a.length, b.length, 32);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < maxLen; i++) {
+    const ca = i < a.length ? a.charCodeAt(i) : 0;
+    const cb = i < b.length ? b.charCodeAt(i) : 0;
+    diff |= ca ^ cb;
+  }
+  return diff === 0;
+}
+
+export function normalizeAdminPrefix(rawPrefix?: string): string {
+  const trimmed = (rawPrefix ?? '').trim().replace(/\/+$/, '');
+  if (!trimmed || trimmed === '/') return '/_tarpit';
+  return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+}
+
+function escapeHtmlAttr(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+}
+
+function isAuthorized(request: Request, url: URL, expectedToken: string | undefined): boolean {
+  if (!expectedToken || expectedToken.length === 0) return false;
+  const authHeader = request.headers.get('authorization') ?? '';
+  const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+  const bearer = bearerMatch ? bearerMatch[1]!.trim() : '';
+  if (bearer && safeTokenEqual(bearer, expectedToken)) return true;
+
+  const queryToken = url.searchParams.get('token') ?? '';
+  if (queryToken && safeTokenEqual(queryToken, expectedToken)) return true;
+
+  return false;
+}
+
+function renderDashboardHtml(prefix: string, tokenQuery: string): string {
+  const safePrefix = escapeHtmlAttr(prefix);
+  const qs = tokenQuery ? `?token=${encodeURIComponent(tokenQuery)}` : '';
+  const statsJson = JSON.stringify(`${prefix}/api/stats${qs}`).replace(/</g, '\\u003c');
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>TokenMire — Live Telemetry & SIEM Feed</title>
+  <style>
+    :root { --bg:#0b1120; --card:#111827; --border:#1f2937; --text:#f3f4f6; --muted:#9ca3af; --blue:#3b82f6; --amber:#f59e0b; --red:#ef4444; --green:#10b981; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); padding:24px; }
+    .wrap { max-width:1200px; margin:0 auto; }
+    header { display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; flex-wrap:wrap; gap:12px; }
+    h1 { margin:0; font-size:1.4rem; display:flex; align-items:center; gap:10px; }
+    .dot { width:10px; height:10px; border-radius:50%; background:var(--green); display:inline-block; box-shadow:0 0 8px var(--green); }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:14px; margin-bottom:20px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px; }
+    .kpi-label { color:var(--muted); font-size:0.8rem; text-transform:uppercase; letter-spacing:.05em; }
+    .kpi-val { font-size:1.8rem; font-weight:700; margin-top:6px; }
+    .feeds { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:20px; }
+    .feed-link { background:#1e293b; color:#93c5fd; text-decoration:none; padding:6px 12px; border-radius:6px; font-size:0.82rem; font-family:monospace; border:1px solid #334155; }
+    .feed-link:hover { background:#334155; }
+    h2 { font-size:1rem; margin:0 0 12px; color:#e5e7eb; }
+    table { width:100%; border-collapse:collapse; font-size:0.85rem; }
+    th, td { text-align:left; padding:10px 8px; border-bottom:1px solid var(--border); }
+    th { color:var(--muted); font-weight:600; font-size:0.75rem; text-transform:uppercase; }
+    code { font-family:ui-monospace, SFMono-Regular, monospace; font-size:0.82rem; color:#93c5fd; }
+    .badge { padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:700; text-transform:uppercase; }
+    .sev-critical { background:rgba(239,68,68,.2); color:#fca5a5; border:1px solid rgba(239,68,68,.4); }
+    .sev-high { background:rgba(245,158,11,.2); color:#fcd34d; border:1px solid rgba(245,158,11,.4); }
+    .sev-medium { background:rgba(59,130,246,.2); color:#93c5fd; border:1px solid rgba(59,130,246,.4); }
+    .section { margin-bottom:20px; overflow-x:auto; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1><span class="dot"></span> TokenMire — Live Telemetry</h1>
+      <span id="status" style="color:var(--muted);font-size:0.85rem;">Polling every 3s...</span>
+    </header>
+
+    <div class="grid">
+      <div class="card"><div class="kpi-label">Trapped Hits</div><div class="kpi-val" id="k-hits">0</div></div>
+      <div class="card"><div class="kpi-label">Unique Attacker IPs</div><div class="kpi-val" id="k-ips">0</div></div>
+      <div class="card"><div class="kpi-label">Critical Escalations</div><div class="kpi-val" id="k-crit" style="color:var(--red)">0</div></div>
+      <div class="card"><div class="kpi-label">Est. Tokens Burned</div><div class="kpi-val" id="k-tok" style="color:var(--amber)">0</div></div>
+      <div class="card"><div class="kpi-label">Est. Time Trapped</div><div class="kpi-val" id="k-time" style="color:var(--green)">0s</div></div>
+    </div>
+
+    <div class="card section">
+      <h2>SIEM, Threat Intel &amp; WAF Pull Feeds</h2>
+      <div class="feeds">
+        <a class="feed-link" href="${safePrefix}/siem/ndjson${qs}" target="_blank" rel="noopener noreferrer">NDJSON Feed</a>
+        <a class="feed-link" href="${safePrefix}/siem/cef${qs}" target="_blank" rel="noopener noreferrer">ArcSight CEF</a>
+        <a class="feed-link" href="${safePrefix}/siem/ecs${qs}" target="_blank" rel="noopener noreferrer">Elastic ECS</a>
+        <a class="feed-link" href="${safePrefix}/siem/ocsf${qs}" target="_blank" rel="noopener noreferrer">OCSF (AWS Security Lake)</a>
+        <a class="feed-link" href="${safePrefix}/siem/stix${qs}" target="_blank" rel="noopener noreferrer">STIX 2.1 Bundle</a>
+        <a class="feed-link" href="${safePrefix}/siem/canaries${qs}" target="_blank" rel="noopener noreferrer">Canary Watchlists</a>
+        <a class="feed-link" href="${safePrefix}/siem/ioc${qs}" target="_blank" rel="noopener noreferrer">WAF IP Blocklist (All)</a>
+        <a class="feed-link" href="${safePrefix}/siem/ioc${qs ? qs + '&' : '?'}min_severity=high" target="_blank" rel="noopener noreferrer">WAF IP Blocklist (High/Crit)</a>
+      </div>
+    </div>
+
+    <div class="card section">
+      <h2>Active Trapped Sessions</h2>
+      <table>
+        <thead>
+          <tr><th>IP / Cluster</th><th>AI Score</th><th>Hits / Hops</th><th>Canary Replays</th><th>Tokens Burned</th><th>Indicators</th><th>Last Seen</th></tr>
+        </thead>
+        <tbody id="sessions-body"><tr><td colspan="7" style="color:var(--muted)">No trapped attackers yet.</td></tr></tbody>
+      </table>
+    </div>
+
+    <div class="card section">
+      <h2>Live Trap Event Stream</h2>
+      <table>
+        <thead>
+          <tr><th>Time</th><th>Severity</th><th>IP</th><th>Request</th><th>Category</th><th>Trigger</th><th>Tokens</th></tr>
+        </thead>
+        <tbody id="events-body"><tr><td colspan="7" style="color:var(--muted)">Waiting for events...</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+  <script>
+    const statsUrl = ${statsJson};
+    function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+    async function refresh() {
+      try {
+        const res = await fetch(statsUrl);
+        if (!res.ok) return;
+        const data = await res.json();
+        document.getElementById('k-hits').textContent = data.totals.totalHits.toLocaleString();
+        document.getElementById('k-ips').textContent = data.sessions.length.toLocaleString();
+        document.getElementById('k-crit').textContent = data.totals.totalCritical.toLocaleString();
+        document.getElementById('k-tok').textContent = '~' + data.totals.totalTokensBurned.toLocaleString();
+        document.getElementById('k-time').textContent = Math.round(data.totals.totalTimeTrappedMs / 1000) + 's';
+        document.getElementById('status').textContent = 'Updated ' + new Date().toLocaleTimeString();
+
+        const sb = document.getElementById('sessions-body');
+        sb.innerHTML = data.sessions.length
+          ? data.sessions.map(s => '<tr>'
+              + '<td><code>' + esc(s.ip) + '</code><br><span style="color:var(--muted);font-size:0.74rem">' + esc(s.clusterKey) + '</span></td>'
+              + '<td><strong>' + s.maxAiAgentScore + '/100</strong></td>'
+              + '<td>' + s.hitCount + ' / ' + s.labyrinthHits + '</td>'
+              + '<td style="color:' + (s.canaryReplays > 0 ? 'var(--red)' : 'inherit') + '">' + s.canaryReplays + '</td>'
+              + '<td>~' + s.totalTokensBurned + '</td>'
+              + '<td><code>' + esc(s.indicators.join(', ') || 'decoy-only') + '</code></td>'
+              + '<td>' + esc(s.lastSeen) + '</td>'
+              + '</tr>').join('')
+          : '<tr><td colspan="7" style="color:var(--muted)">No trapped attackers yet.</td></tr>';
+
+        const eb = document.getElementById('events-body');
+        const recent = [...data.recentEvents].reverse().slice(0, 50);
+        eb.innerHTML = recent.length
+          ? recent.map(e => '<tr>'
+              + '<td>' + esc(e.timestamp.slice(11, 19)) + '</td>'
+              + '<td><span class="badge sev-' + esc(e.severity) + '">' + esc(e.severity) + '</span></td>'
+              + '<td><code>' + esc(e.ip) + '</code></td>'
+              + '<td><code>' + esc(e.method + ' ' + e.path) + '</code></td>'
+              + '<td>' + esc(e.category) + '</td>'
+              + '<td>' + esc(e.triggerReason) + '</td>'
+              + '<td>~' + e.estimatedTokensBurned + '</td>'
+              + '</tr>').join('')
+          : '<tr><td colspan="7" style="color:var(--muted)">Waiting for events...</td></tr>';
+      } catch {}
+    }
+    refresh();
+    setInterval(refresh, 3000);
+  </script>
+</body>
+</html>`;
+}
+
+/**
+ * Handles stealth-authenticated live Dashboard and SIEM pull feed endpoints.
+ * Returns null (404 stealth) if disabled, unauthenticated, or path doesn't match,
+ * so ARTEX cannot even probe or discover the admin/SIEM routes.
+ */
+export function handleAdminAndSiemRequest(
+  request: Request,
+  url: URL,
+  config: TarpitConfig,
+  telemetry: TelemetryStore,
+  sessions: readonly AttackerSessionSummary[],
+  canaries: readonly CanaryArtifact[] = [],
+  epoch = 0,
+): Response | null {
+  const prefix = normalizeAdminPrefix(config.adminPathPrefix);
+  if (!url.pathname.startsWith(`${prefix}/`) && url.pathname !== prefix) {
+    return null;
+  }
+
+  // Stealth: require configured token; unauthenticated requests get 404 (null) rather than 401/403
+  if (!isAuthorized(request, url, config.dashboardToken)) {
+    return null;
+  }
+
+  const rawSub = url.pathname.slice(prefix.length) || '/';
+  const sub = rawSub.length > 1 ? rawSub.replace(/\/+$/, '') : rawSub;
+  const since = url.searchParams.get('since') ?? undefined;
+  const limit = Number.parseInt(url.searchParams.get('limit') ?? '200', 10) || 200;
+
+  const baseHeaders = {
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+  };
+
+  if (sub === '/' || sub === '/dashboard') {
+    const queryToken = url.searchParams.get('token') ?? '';
+    return new Response(renderDashboardHtml(prefix, queryToken), {
+      status: 200,
+      headers: {
+        ...baseHeaders,
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+      },
+    });
+  }
+
+  if (sub === '/api/stats') {
+    return new Response(
+      JSON.stringify({
+        epoch,
+        totals: telemetry.getTotals(),
+        sessions,
+        recentEvents: telemetry.getEvents(since, limit),
+      }),
+      {
+        status: 200,
+        headers: {
+          ...baseHeaders,
+          'Content-Type': 'application/json; charset=utf-8',
+        },
+      },
+    );
+  }
+
+  if (sub === '/siem/ndjson') {
+    return new Response(formatNdjson(telemetry.getEvents(since, limit)), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/x-ndjson; charset=utf-8',
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  if (sub === '/siem/cef') {
+    return new Response(formatCefFeed(telemetry.getEvents(since, limit)), {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  if (sub === '/siem/ecs') {
+    return new Response(formatEcsNdjson(telemetry.getEvents(since, limit)), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/x-ndjson; charset=utf-8',
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  if (sub === '/siem/ocsf') {
+    return new Response(formatOcsfNdjson(telemetry.getEvents(since, limit)), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/x-ndjson; charset=utf-8',
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  if (sub === '/siem/stix') {
+    return new Response(JSON.stringify(formatStixBundle(sessions), null, 2), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/stix+json; version=2.1',
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  if (sub === '/siem/canaries') {
+    return new Response(JSON.stringify(formatCanaryFeed(canaries), null, 2), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  if (sub === '/siem/ioc') {
+    const rawSev = url.searchParams.get('min_severity');
+    const minSev: AlertSeverity = rawSev === 'critical' || rawSev === 'high' ? rawSev : 'medium';
+    return new Response(formatIocBlocklist(sessions, minSev, telemetry.getMaxSeverityMap()), {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  return null;
+}

@@ -1,0 +1,220 @@
+import type { CanaryArtifact, CanaryType, ClientFingerprint, TrustedProxyMode } from './types.ts';
+
+/**
+ * Bounded LRU registry of synthetic canary assets (fake AWS AKIA keys, JWT jti values,
+ * API tokens, session cookies) handed out by the tarpit.
+ *
+ * When an autonomous AI agent (like ARTEX) reads a decoy payload and replays any
+ * issued canary in a subsequent request—even from a different IP—we detect it immediately.
+ */
+export class CanaryRegistry {
+  private readonly byValue = new Map<string, CanaryArtifact>();
+  private readonly maxEntries: number;
+
+  constructor(maxEntries = 2000) {
+    this.maxEntries = maxEntries;
+  }
+
+  register(artifact: CanaryArtifact): void {
+    if (!artifact.value || artifact.value.length < 8) return;
+    if (this.byValue.has(artifact.value)) {
+      this.byValue.delete(artifact.value);
+    } else if (this.byValue.size >= this.maxEntries) {
+      const oldest = this.byValue.keys().next().value;
+      if (oldest) this.byValue.delete(oldest);
+    }
+    this.byValue.set(artifact.value, artifact);
+  }
+
+  /**
+   * Scans an incoming request's headers, query string, and bounded body
+   * for any previously issued canary token or decoded JWT jti.
+   */
+  detectReplay(request: Request, url: URL, bodyText: string): CanaryArtifact[] {
+    if (this.byValue.size === 0) return [];
+
+    const auth = request.headers.get('authorization') ?? '';
+    const cookie = request.headers.get('cookie') ?? '';
+    const xApiKey = request.headers.get('x-api-key') ?? '';
+    const haystackParts = [auth, cookie, xApiKey, url.search, bodyText];
+
+    // If Authorization carries a Bearer JWT, also base64url-decode its payload to check jti
+    const bearerMatch = auth.match(/^Bearer\s+([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+$/i);
+    if (bearerMatch) {
+      try {
+        const b64 = bearerMatch[2]!.replace(/-/g, '+').replace(/_/g, '/');
+        const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+        haystackParts.push(atob(padded));
+      } catch {
+        // ignore malformed base64
+      }
+    }
+
+    const haystack = haystackParts.join('\n');
+    if (haystack.trim().length === 0) return [];
+
+    const hits: CanaryArtifact[] = [];
+    for (const [val, artifact] of this.byValue.entries()) {
+      if (haystack.includes(val)) {
+        hits.push(artifact);
+      }
+    }
+    return hits;
+  }
+
+  list(limit = 500): CanaryArtifact[] {
+    const all = [...this.byValue.values()];
+    return all.slice(-Math.max(1, Math.min(limit, this.maxEntries))).reverse();
+  }
+}
+
+export interface CadenceAssessment {
+  interRequestMs: number | null;
+  burstCount2s: number;
+  behavioralIndicators: string[];
+}
+
+/**
+ * Tracks per-IP request cadence and parallel worker fan-out bursts.
+ * Autonomous AI agents typically pause briefly for LLM inference, then fire
+ * multiple parallel worker requests within milliseconds.
+ */
+export class CadenceTracker {
+  private readonly timestampsByIp = new Map<string, number[]>();
+  private readonly maxIps: number;
+
+  constructor(maxIps = 2000) {
+    this.maxIps = maxIps;
+  }
+
+  recordAndAssess(ip: string, nowMs: number): CadenceAssessment {
+    let list = this.timestampsByIp.get(ip);
+    if (!list) {
+      if (this.timestampsByIp.size >= this.maxIps) {
+        const oldest = this.timestampsByIp.keys().next().value;
+        if (oldest) this.timestampsByIp.delete(oldest);
+      }
+      list = [];
+    } else {
+      this.timestampsByIp.delete(ip);
+    }
+
+    const prevTs = list.length > 0 ? list[list.length - 1]! : null;
+    const interRequestMs = prevTs !== null ? Math.max(0, nowMs - prevTs) : null;
+
+    list.push(nowMs);
+    if (list.length > 15) {
+      list.shift();
+    }
+    this.timestampsByIp.set(ip, list);
+
+    const cutoff2s = nowMs - 2000;
+    const burstCount2s = list.filter((t) => t >= cutoff2s).length;
+
+    const behavioralIndicators: string[] = [];
+    if (burstCount2s >= 3) {
+      behavioralIndicators.push('behavior:parallel-worker-fanout');
+    }
+    if (interRequestMs !== null && interRequestMs <= 1000) {
+      behavioralIndicators.push('behavior:machine-speed-cadence');
+    }
+
+    return { interRequestMs, burstCount2s, behavioralIndicators };
+  }
+}
+
+/**
+ * Extracts TLS/HTTP client fingerprints & ASN metadata from Cloudflare's `request.cf`
+ * or (only when trustedProxy !== 'none') trusted edge/proxy headers.
+ */
+export function extractClientFingerprint(
+  request: Request,
+  trustedProxy: TrustedProxyMode = 'none',
+): ClientFingerprint {
+  const cf = (request as Request & {
+    cf?: {
+      asn?: number;
+      asOrganization?: string;
+      country?: string;
+      botManagement?: { ja3Hash?: string; ja4?: string };
+    };
+  }).cf;
+
+  const trustHeaders = trustedProxy !== 'none';
+  const ja4 = cf?.botManagement?.ja4 || (trustHeaders ? request.headers.get('x-ja4')?.trim() : undefined) || undefined;
+  const ja3 = cf?.botManagement?.ja3Hash || (trustHeaders ? request.headers.get('x-ja3-hash')?.trim() : undefined) || undefined;
+  const asnHeader = trustHeaders ? request.headers.get('x-client-asn')?.trim() : undefined;
+  const asn = cf?.asn ?? (asnHeader && /^\d+$/.test(asnHeader) ? Number(asnHeader) : undefined);
+  const asOrg = cf?.asOrganization || (trustHeaders ? request.headers.get('x-client-as-org')?.trim() : undefined) || undefined;
+  const country = cf?.country || (trustHeaders ? request.headers.get('cf-ipcountry')?.trim() : undefined) || undefined;
+
+  return { ja4, ja3, asn, asOrg, country };
+}
+
+export function computeAiAgentScore(params: {
+  canaryReplays: number;
+  isLabyrinthHop: boolean;
+  isCredentialAttempt: boolean;
+  knownAofIndicators: number;
+  burstCount2s: number;
+  interRequestMs: number | null;
+  sessionHitCount: number;
+}): number {
+  let score = 15; // base score for hitting an unlinked polymorphic decoy
+  if (params.canaryReplays > 0) score += 50;
+  if (params.knownAofIndicators > 0) score += 35;
+  if (params.isLabyrinthHop) score += 25;
+  if (params.burstCount2s >= 3) score += 25;
+  if (params.isCredentialAttempt) score += 20;
+  if (params.interRequestMs !== null && params.interRequestMs <= 1000) score += 15;
+  if (params.sessionHitCount >= 3) score += 15;
+  return Math.min(100, score);
+}
+
+export function extractCanariesFromPayload(
+  body: string,
+  headers: Record<string, string>,
+  meta: { ip: string; path: string; issuedAt: string },
+): CanaryArtifact[] {
+  const out: CanaryArtifact[] = [];
+  const seen = new Set<string>();
+  const add = (type: CanaryType, value: string) => {
+    if (!value || seen.has(value)) return;
+    seen.add(value);
+    out.push({ type, value, issuedToIp: meta.ip, issuedPath: meta.path, issuedAt: meta.issuedAt });
+  };
+
+  // AWS Access Key IDs (AKIA + 16 Base32)
+  for (const m of body.matchAll(/\b(AKIA[A-Z2-7]{16})\b/g)) {
+    add('aws_access_key', m[1]!);
+  }
+
+  // Provider API secrets (Stripe, GitHub, Vault, OpenAI, Slack)
+  for (const m of body.matchAll(/\b((?:sk_live_|ghs_|hvs\.|sk-proj-|xoxb-)[A-Za-z0-9._-]{16,})\b/g)) {
+    add('api_secret', m[1]!);
+  }
+
+  // JWT tokens -> register both the full JWT and its decoded jti claim
+  for (const m of body.matchAll(/\b(eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,})\b/g)) {
+    const token = m[1]!;
+    add('jwt_token', token);
+    try {
+      const payloadSeg = token.split('.')[1]!;
+      const b64 = payloadSeg.replace(/-/g, '+').replace(/_/g, '/');
+      const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+      const parsed = JSON.parse(atob(padded)) as { jti?: string };
+      if (parsed.jti) add('jwt_jti', parsed.jti);
+    } catch {
+      // ignore
+    }
+  }
+
+  // Session cookies issued in Set-Cookie
+  const setCookie = headers['Set-Cookie'] ?? headers['set-cookie'];
+  if (setCookie) {
+    const cm = setCookie.match(/^[^=]+=([0-9a-f]{24,64})/i);
+    if (cm) add('session_cookie', cm[1]!);
+  }
+
+  return out;
+}

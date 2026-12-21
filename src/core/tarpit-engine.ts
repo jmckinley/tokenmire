@@ -1,0 +1,545 @@
+import { buildDecoyCatalog, makeLabyrinthHopUrl, matchDecoyUrl } from './path-generator.ts';
+import { buildRobotsTxt, generateDecoyPayload } from './decoy-responses.ts';
+import { SessionAndAlertManager } from './alerting.ts';
+import { AiDecoySynthesizer } from './ai-synthesizer.ts';
+import { SiemPushForwarder, TelemetryStore } from './siem.ts';
+import { handleAdminAndSiemRequest, normalizeAdminPrefix } from './dashboard.ts';
+import {
+  CadenceTracker,
+  CanaryRegistry,
+  computeAiAgentScore,
+  extractCanariesFromPayload,
+  extractClientFingerprint,
+} from './signals.ts';
+import type { TarpitConfig, TarpitEvent } from './types.ts';
+
+export interface HandleResult {
+  matched: boolean;
+  response?: Response;
+  event?: TarpitEvent;
+}
+
+const KNOWN_AOF_UA_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp }> = [
+  { label: 'ua:artex-enrich', regex: /artex[-_]?enrich/i },
+  { label: 'ua:artex', regex: /\bartex\b/i },
+  { label: 'ua:scopeweaver', regex: /scopeweaver/i },
+  { label: 'ua:antifox', regex: /antifox/i },
+  { label: 'ua:pentagi', regex: /pentagi/i },
+  { label: 'ua:hexstrike', regex: /hexstrike/i },
+];
+
+export function detectArtexIndicators(request: Request, url: URL): string[] {
+  const indicators: string[] = [];
+  const ua = request.headers.get('user-agent') ?? '';
+
+  for (const pat of KNOWN_AOF_UA_PATTERNS) {
+    if (pat.regex.test(ua)) {
+      indicators.push(pat.label);
+    }
+  }
+
+  if (request.headers.has('x-artx-key') || request.headers.has('x-artex-key')) {
+    indicators.push('header:x-artx-key');
+  }
+
+  const auth = request.headers.get('authorization') ?? '';
+  if (/^Bearer\s+eyJhbGciOiJub25lIi/i.test(auth)) {
+    indicators.push('jwt:alg-none-probe');
+  }
+
+  if (url.searchParams.has('artex') || url.searchParams.has('flow_id')) {
+    indicators.push('query:aof-param');
+  }
+
+  return indicators;
+}
+
+const IPV4_RE = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+const IPV6_RE = /^[0-9a-fA-F:]{2,45}$/;
+
+export function isValidIp(candidate: string): boolean {
+  if (!candidate || candidate.length > 45) return false;
+  if (IPV4_RE.test(candidate)) return true;
+  if (candidate.includes(':') && IPV6_RE.test(candidate)) return true;
+  return false;
+}
+
+export function extractClientIp(
+  request: Request,
+  config: TarpitConfig,
+  socketRemoteAddress?: string,
+): string {
+  const pickValid = (val: string | undefined): string | null => {
+    const trimmed = val?.trim().replace(/^::ffff:/i, '');
+    return trimmed && isValidIp(trimmed) ? trimmed : null;
+  };
+
+  if (config.trustedProxy === 'cloudflare') {
+    const cfIp = pickValid(request.headers.get('cf-connecting-ip') ?? undefined);
+    if (cfIp) return cfIp;
+  }
+  if (config.trustedProxy === 'xff') {
+    const xff = pickValid(request.headers.get('x-forwarded-for')?.split(',')[0]);
+    if (xff) return xff;
+    const xri = pickValid(request.headers.get('x-real-ip') ?? undefined);
+    if (xri) return xri;
+  }
+  return pickValid(socketRemoteAddress) ?? 'unknown';
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (ms <= 0) return Promise.resolve(true);
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function maybeGzipBytes(text: string, gzip: boolean): Promise<Uint8Array> {
+  const raw = new TextEncoder().encode(text);
+  if (!gzip || typeof CompressionStream === 'undefined') {
+    return raw;
+  }
+  const stream = new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'));
+  const buf = await new Response(stream).arrayBuffer();
+  return new Uint8Array(buf);
+}
+
+/**
+ * Streams bytes with variable-sized bursty chunks and proper cancel/abort cleanup
+ * so disconnected clients immediately free timers and concurrency slots.
+ */
+function createAdaptiveDripStream(
+  bytes: Uint8Array,
+  chunks: number,
+  delayMs: number,
+  onDone: () => void,
+): ReadableStream<Uint8Array> {
+  let cancelled = false;
+  const ac = new AbortController();
+  let finalized = false;
+  const finish = () => {
+    if (!finalized) {
+      finalized = true;
+      onDone();
+    }
+  };
+
+  if (delayMs <= 0 || chunks <= 1 || bytes.length < 32) {
+    return new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes);
+        controller.close();
+        finish();
+      },
+      cancel() {
+        finish();
+      },
+    });
+  }
+
+  // Split into variable-sized chunks (more realistic than rigid equal micro-chunks)
+  const targetChunks = Math.min(chunks, Math.max(2, Math.floor(bytes.length / 24)));
+  const boundaries: number[] = [0];
+  let cursor = 0;
+  for (let i = 1; i < targetChunks; i++) {
+    const remainingChunks = targetChunks - i + 1;
+    const remainingBytes = bytes.length - cursor;
+    const baseStep = Math.floor(remainingBytes / remainingChunks);
+    const varied = Math.max(16, Math.floor(baseStep * (0.5 + Math.random())));
+    cursor = Math.min(bytes.length - 1, cursor + varied);
+    boundaries.push(cursor);
+  }
+  boundaries.push(bytes.length);
+
+  return new ReadableStream<Uint8Array>({
+    async start(controller) {
+      try {
+        for (let i = 0; i < boundaries.length - 1; i++) {
+          if (cancelled) break;
+          const slice = bytes.subarray(boundaries[i]!, boundaries[i + 1]!);
+          if (slice.length > 0) {
+            controller.enqueue(slice);
+          }
+          if (i < boundaries.length - 2) {
+            const jitter = Math.floor(delayMs * (0.6 + Math.random() * 0.9));
+            const ok = await sleepAbortable(jitter, ac.signal);
+            if (!ok || cancelled) break;
+          }
+        }
+        if (!cancelled) controller.close();
+      } finally {
+        finish();
+      }
+    },
+    cancel() {
+      cancelled = true;
+      ac.abort();
+      finish();
+    },
+  });
+}
+
+async function readBoundedBody(request: Request, maxBytes = 4096): Promise<string> {
+  if (!request.body) return '';
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      const take = Math.min(value.length, maxBytes - total);
+      chunks.push(value.subarray(0, take));
+      total += take;
+      if (total >= maxBytes) break;
+    }
+  } finally {
+    void reader.cancel();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.length;
+  }
+  return new TextDecoder().decode(merged);
+}
+
+export class TarpitEngine {
+  private readonly config: TarpitConfig;
+  private readonly sessionAlerts: SessionAndAlertManager;
+  private readonly aiSynthesizer: AiDecoySynthesizer;
+  private readonly telemetry: TelemetryStore;
+  private readonly siemForwarder: SiemPushForwarder;
+  private readonly canaryRegistry: CanaryRegistry;
+  private readonly cadenceTracker: CadenceTracker;
+  private readonly onEvent?: (event: TarpitEvent) => void;
+  private readonly activeStreamsByIp = new Map<string, number>();
+  private epoch = 0;
+  private lastEpochRefreshMs = 0;
+
+  constructor(
+    config: TarpitConfig,
+    options?: { onEvent?: (event: TarpitEvent) => void; fetchFn?: typeof fetch },
+  ) {
+    this.config = config;
+    this.sessionAlerts = new SessionAndAlertManager({ fetchFn: options?.fetchFn });
+    this.aiSynthesizer = new AiDecoySynthesizer({ fetchFn: options?.fetchFn });
+    this.telemetry = new TelemetryStore(1000);
+    this.siemForwarder = new SiemPushForwarder({ fetchFn: options?.fetchFn });
+    this.canaryRegistry = new CanaryRegistry(2000);
+    this.cadenceTracker = new CadenceTracker(2000);
+    this.onEvent = options?.onEvent;
+  }
+
+  getEpoch(): number {
+    return this.epoch;
+  }
+
+  getCatalog(nowMs = Date.now()) {
+    return buildDecoyCatalog(this.config, nowMs, this.epoch);
+  }
+
+  /**
+   * Fast, body-free pre-check so Node/Express middleware never consumes
+   * request streams for legitimate non-decoy POST/PUT routes.
+   */
+  isDecoyCandidate(url: URL, method: string, nowMs = Date.now()): boolean {
+    if (this.config.dashboardToken && method === 'GET') {
+      const prefix = normalizeAdminPrefix(this.config.adminPathPrefix);
+      if (url.pathname === prefix || url.pathname.startsWith(`${prefix}/`)) {
+        return true;
+      }
+    }
+    if (
+      this.config.enableRobotsLure &&
+      url.pathname === '/robots.txt' &&
+      (method === 'GET' || method === 'HEAD')
+    ) {
+      return true;
+    }
+    return matchDecoyUrl(this.config, url, nowMs, this.epoch) !== null;
+  }
+
+  async handle(
+    request: Request,
+    options?: {
+      waitUntil?: (p: Promise<unknown>) => void;
+      nowMs?: number;
+      remoteAddress?: string;
+    },
+  ): Promise<HandleResult> {
+    const nowMs = options?.nowMs ?? Date.now();
+    const url = new URL(request.url);
+    const upperMethod = request.method.toUpperCase();
+
+    // 0. Stealth live telemetry dashboard & pull SIEM feeds (returns null/404 if unauthenticated)
+    if (upperMethod === 'GET') {
+      const adminRes = handleAdminAndSiemRequest(
+        request,
+        url,
+        this.config,
+        this.telemetry,
+        this.sessionAlerts.listSessions(),
+        this.canaryRegistry.list(),
+        this.epoch,
+      );
+      if (adminRes) {
+        return { matched: true, response: adminRes };
+      }
+    }
+
+    // 1. Optional subtle robots.txt lure (supports GET and HEAD with Content-Length)
+    if (
+      this.config.enableRobotsLure &&
+      url.pathname === '/robots.txt' &&
+      (upperMethod === 'GET' || upperMethod === 'HEAD')
+    ) {
+      const catalog = buildDecoyCatalog(this.config, nowMs, this.epoch);
+      const robotsBody = buildRobotsTxt(catalog);
+      const headers = new Headers(this.config.mirrorHeaders);
+      headers.set('Content-Type', 'text/plain; charset=utf-8');
+      headers.set('Cache-Control', 'public, max-age=3600');
+      if (upperMethod === 'HEAD') {
+        headers.set('Content-Length', String(new TextEncoder().encode(robotsBody).length));
+      }
+      return {
+        matched: true,
+        response: new Response(upperMethod === 'HEAD' ? null : robotsBody, {
+          status: 200,
+          headers,
+        }),
+      };
+    }
+
+    // 2. Match polymorphic root decoys (current window/epoch + graceful overlap) or labyrinth hops
+    const activeEpoch = this.epoch;
+    const hit = matchDecoyUrl(this.config, url, nowMs, activeEpoch);
+    if (!hit) {
+      return { matched: false };
+    }
+
+    const ip = extractClientIp(request, this.config, options?.remoteAddress);
+
+    // Bounded body read (max 4 KB) only on confirmed decoy POST/PUT hits
+    let bodyText = '';
+    if (upperMethod === 'POST' || upperMethod === 'PUT') {
+      bodyText = await readBoundedBody(request, 4096);
+    }
+
+    const depth = Math.max(1, Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
+    const payload = generateDecoyPayload(this.config, hit.decoy, url, upperMethod, {
+      bodyText,
+      nowMs,
+      windowId: hit.catalog.windowId,
+      epoch: activeEpoch,
+    });
+
+    // Optional nimble AI synthesis for 200 OK decoy payloads (cached + budget-capped, seamless fallback)
+    if (
+      payload.status === 200 &&
+      upperMethod !== 'HEAD' &&
+      this.config.aiProvider !== 'none' &&
+      this.config.aiApiKey
+    ) {
+      const chainKey = `${this.config.seed}:w${hit.catalog.windowId}:e${activeEpoch}:${hit.decoy.path}`;
+      const aiBody = await this.aiSynthesizer.synthesize(
+        this.config,
+        {
+          category: hit.decoy.category,
+          path: url.pathname,
+          contentType: payload.contentType,
+          method: upperMethod,
+          windowId: hit.catalog.windowId,
+          epoch: activeEpoch,
+          depth,
+          businessContext: this.config.aiBusinessContext,
+          attackerSnippet: bodyText || undefined,
+          requiredHops: [
+            makeLabyrinthHopUrl(this.config, `${chainKey}:1`, depth + 1, { pathOnly: hit.decoy.category === 'api_schema' }),
+            makeLabyrinthHopUrl(this.config, `${chainKey}:2`, depth + 1, { pathOnly: hit.decoy.category === 'api_schema' }),
+          ],
+          fallbackBody: payload.body,
+        },
+        nowMs,
+      );
+      if (aiBody) {
+        payload.body = aiBody;
+      }
+    }
+
+    const bytes = await maybeGzipBytes(payload.body, Boolean(payload.gzip));
+    const transmittedBytes = upperMethod === 'HEAD' ? 0 : bytes.length;
+    const estTokens = upperMethod === 'HEAD' ? 0 : Math.ceil(payload.body.length / 4);
+    const nowIso = new Date(nowMs).toISOString();
+
+    // High-leverage signals: canary replay, behavioral cadence/fan-out, and TLS JA4/ASN fingerprint
+    const replayedCanaries = this.canaryRegistry.detectReplay(request, url, bodyText);
+    const cadence = this.cadenceTracker.recordAndAssess(ip, nowMs);
+    const fingerprint = extractClientFingerprint(request, this.config.trustedProxy);
+
+    const staticIndicators = detectArtexIndicators(request, url);
+    const canaryIndicators = replayedCanaries.map((c) => `canary:replayed:${c.type}`);
+    const indicators = [...new Set([...staticIndicators, ...canaryIndicators, ...cadence.behavioralIndicators])];
+
+    const isCredentialAttempt = hit.decoy.category === 'admin_portal' && upperMethod === 'POST' && bodyText.trim().length > 0;
+
+    // Register any new prized canary assets emitted in this 200 OK payload for closed-loop replay detection
+    if (payload.status === 200 && upperMethod !== 'HEAD') {
+      const emitted = extractCanariesFromPayload(payload.body, payload.headers, {
+        ip,
+        path: url.pathname,
+        issuedAt: nowIso,
+      });
+      for (const c of emitted) {
+        this.canaryRegistry.register(c);
+      }
+    }
+
+    // Reserve per-IP concurrency slot synchronously BEFORE any async TTFB sleep (fixes race condition)
+    const depthMultiplier = Math.min(3, 1 + (depth - 1) * 0.25);
+    const currentOpen = this.activeStreamsByIp.get(ip) ?? 0;
+    const canThrottle = currentOpen < Math.max(1, this.config.maxConcurrentPerIp);
+    let slotReserved = false;
+    if (canThrottle) {
+      this.activeStreamsByIp.set(ip, currentOpen + 1);
+      slotReserved = true;
+    }
+
+    const releaseSlot = () => {
+      if (!slotReserved) return;
+      slotReserved = false;
+      const cur = this.activeStreamsByIp.get(ip) ?? 0;
+      if (cur <= 1) this.activeStreamsByIp.delete(ip);
+      else this.activeStreamsByIp.set(ip, cur - 1);
+    };
+
+    const ttfbMs = canThrottle && this.config.baseTtfbMs > 0
+      ? Math.floor(this.config.baseTtfbMs * depthMultiplier * (0.7 + Math.random() * 0.6))
+      : 0;
+    const chunkDelayMs = canThrottle && upperMethod !== 'HEAD' && this.config.dripDelayMs > 0
+      ? Math.floor(this.config.dripDelayMs * depthMultiplier)
+      : 0;
+    const estTotalDelayMs = ttfbMs + (chunkDelayMs > 0 ? chunkDelayMs * Math.max(0, this.config.dripChunks - 1) : 0);
+
+    const nextHitCount = this.sessionAlerts.getNextHitCount(ip);
+    const aiAgentScore = computeAiAgentScore({
+      canaryReplays: replayedCanaries.length,
+      isLabyrinthHop: hit.decoy.category === 'labyrinth_hop',
+      isCredentialAttempt,
+      knownAofIndicators: staticIndicators.length,
+      burstCount2s: cadence.burstCount2s,
+      interRequestMs: cadence.interRequestMs,
+      sessionHitCount: nextHitCount,
+    });
+
+    const { session, severity, triggerReason } = this.sessionAlerts.recordHit({
+      ip,
+      nowIso,
+      category: hit.decoy.category,
+      artexIndicators: indicators,
+      isCredentialAttempt,
+      canaryReplayCount: replayedCanaries.length,
+      aiAgentScore,
+      burstCount2s: cadence.burstCount2s,
+      fingerprint: fingerprint.ja4 || fingerprint.ja3 || fingerprint.asn || fingerprint.country ? fingerprint : undefined,
+      bytesServed: transmittedBytes,
+      tokensBurned: estTokens,
+      dripMs: estTotalDelayMs,
+    });
+
+    // Cooldown-gated post-attack epoch refresh: rotates paths & named content for future waves
+    // while keeping activeEpoch alive in overlap so the currently trapped session stays hooked!
+    if (severity === 'critical' && this.config.epochRefreshCooldownMin > 0) {
+      const cooldownMs = this.config.epochRefreshCooldownMin * 60_000;
+      if (this.lastEpochRefreshMs === 0 || nowMs - this.lastEpochRefreshMs >= cooldownMs) {
+        this.epoch += 1;
+        this.lastEpochRefreshMs = nowMs;
+      }
+    }
+
+    const event: TarpitEvent = {
+      timestamp: nowIso,
+      ip,
+      method: upperMethod,
+      path: url.pathname,
+      query: url.search,
+      category: hit.decoy.category,
+      statusCode: payload.status,
+      userAgent: request.headers.get('user-agent') ?? '',
+      artexIndicators: indicators,
+      aiAgentScore,
+      interRequestMs: cadence.interRequestMs,
+      burstCount2s: cadence.burstCount2s,
+      canaryReplays: replayedCanaries.map((c) => ({
+        type: c.type,
+        value: c.value,
+        originallyIssuedToIp: c.issuedToIp,
+      })),
+      fingerprint: fingerprint.ja4 || fingerprint.ja3 || fingerprint.asn || fingerprint.country ? fingerprint : undefined,
+      estimatedBytesServed: transmittedBytes,
+      estimatedTokensBurned: estTokens,
+      estimatedDripMs: estTotalDelayMs,
+      windowId: hit.catalog.windowId,
+      epoch: activeEpoch,
+      severity,
+      triggerReason,
+      capturedSnippet: bodyText ? bodyText.slice(0, 256) : undefined,
+      session,
+    };
+
+    this.telemetry.record(event);
+    this.onEvent?.(event);
+
+    const alertPromise = this.sessionAlerts.dispatchAlert(this.config, event, nowMs);
+    const siemPromise = this.siemForwarder.push(this.config, event);
+    const bgTasks = Promise.allSettled([alertPromise, siemPromise]);
+    if (options?.waitUntil) {
+      options.waitUntil(bgTasks);
+    } else {
+      void bgTasks;
+    }
+
+    // Apply realistic TTFB jitter before sending headers; release slot cleanly if aborted
+    if (ttfbMs > 0) {
+      const ok = await sleepAbortable(ttfbMs, request.signal);
+      if (!ok) {
+        releaseSlot();
+        return { matched: true, event, response: new Response(null, { status: 499 }) };
+      }
+    }
+
+    const headers = new Headers(this.config.mirrorHeaders);
+    for (const [k, v] of Object.entries(payload.headers)) {
+      headers.set(k, v);
+    }
+    headers.set('Content-Type', payload.contentType);
+    headers.set('Cache-Control', payload.cacheControl);
+
+    if (upperMethod === 'HEAD') {
+      releaseSlot();
+      headers.set('Content-Length', String(bytes.length));
+      return {
+        matched: true,
+        event,
+        response: new Response(null, { status: payload.status, headers }),
+      };
+    }
+
+    const stream = createAdaptiveDripStream(bytes, this.config.dripChunks, chunkDelayMs, releaseSlot);
+    return {
+      matched: true,
+      event,
+      response: new Response(stream, { status: payload.status, headers }),
+    };
+  }
+}

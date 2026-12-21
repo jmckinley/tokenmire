@@ -1,0 +1,41 @@
+{
+  "name": "tokenmire",
+  "version": "1.0.0",
+  "description": "TokenMire — Polymorphic passive tarpit, AI deception layer, and LLM token-burner to defend against ARTEX and autonomous AI hacking agents.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "tokenmire": "./src/cli.ts"
+  },
+  "files": [
+    "src/",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md",
+    ".env.example",
+    "wrangler.toml"
+  ],
+  "scripts": {
+    "init": "node src/cli.ts init",
+    "doctor": "node src/cli.ts doctor",
+    "dev": "node src/server.ts",
+    "cli": "node src/cli.ts",
+    "test": "node --test tests/*.test.ts",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-lines=90 --test-coverage-functions=90 tests/*.test.ts",
+    "typecheck": "npx -y -p typescript tsc --noEmit",
+    "cf:dev": "npx wrangler dev",
+    "cf:deploy": "npx wrangler deploy"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "keywords": [
+    "security",
+    "tarpit",
+    "honeypot",
+    "artex",
+    "ai-security",
+    "deception",
+    "cloudflare-worker"
+  ]
+}

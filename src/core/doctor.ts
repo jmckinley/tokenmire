@@ -1,0 +1,231 @@
+import { INSECURE_DEFAULT_SEED } from './types.ts';
+
+export type CheckStatus = 'pass' | 'warn' | 'fail';
+
+export interface DoctorCheck {
+  id: string;
+  status: CheckStatus;
+  message: string;
+  fix?: string;
+}
+
+export interface DoctorReport {
+  ok: boolean;
+  passCount: number;
+  warnCount: number;
+  failCount: number;
+  checks: DoctorCheck[];
+}
+
+function isValidHttpUrl(val: string): boolean {
+  try {
+    const u = new URL(val);
+    return u.protocol === 'https:' || u.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Parses a simple .env file into a key-value record without external dependencies.
+ */
+export function parseEnvFile(content: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    let val = line.slice(eq + 1).trim();
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1);
+    }
+    out[key] = val;
+  }
+  return out;
+}
+
+/**
+ * Preflight configuration validator for TokenMire deployments.
+ */
+export function runConfigDoctor(
+  env: Record<string, string | undefined>,
+  nodeVersion = process.versions.node,
+): DoctorReport {
+  const checks: DoctorCheck[] = [];
+
+  // 1. Node.js version check (>= 22.18)
+  const [major, minor] = nodeVersion.split('.').map((n) => Number.parseInt(n, 10) || 0);
+  if (major! > 22 || (major === 22 && minor! >= 18)) {
+    checks.push({ id: 'node_version', status: 'pass', message: `Node.js v${nodeVersion} supports native TypeScript.` });
+  } else {
+    checks.push({
+      id: 'node_version',
+      status: 'fail',
+      message: `Node.js v${nodeVersion} is too old (requires >= 22.18.0 for native TypeScript).`,
+      fix: 'Upgrade Node.js to v22.18+ or v24+.',
+    });
+  }
+
+  // 2. TARPIT_SEED strength
+  const seed = env.TARPIT_SEED?.trim() ?? '';
+  if (!seed || seed === INSECURE_DEFAULT_SEED || seed.startsWith('replace-with-') || seed.startsWith('change-me-')) {
+    checks.push({
+      id: 'tarpit_seed',
+      status: 'fail',
+      message: 'TARPIT_SEED is missing or using a placeholder/default value.',
+      fix: 'Run `node src/cli.ts init` or set a unique random 32+ char TARPIT_SEED.',
+    });
+  } else if (seed.length < 16) {
+    checks.push({
+      id: 'tarpit_seed',
+      status: 'warn',
+      message: `TARPIT_SEED is short (${seed.length} chars). Recommend >= 24 random characters.`,
+      fix: 'Use a 32-character cryptographic seed.',
+    });
+  } else {
+    checks.push({ id: 'tarpit_seed', status: 'pass', message: `TARPIT_SEED is set (${seed.length} chars).` });
+  }
+
+  // 3. DASHBOARD_TOKEN
+  const dashTok = env.DASHBOARD_TOKEN?.trim() ?? '';
+  if (!dashTok) {
+    checks.push({
+      id: 'dashboard_token',
+      status: 'warn',
+      message: 'DASHBOARD_TOKEN is unset — stealth Live Dashboard and SIEM pull feeds are disabled (404).',
+      fix: 'Set DASHBOARD_TOKEN to a strong random secret to enable /_tarpit/dashboard and /_tarpit/siem/*.',
+    });
+  } else if (dashTok.length < 16) {
+    checks.push({
+      id: 'dashboard_token',
+      status: 'warn',
+      message: `DASHBOARD_TOKEN is short (${dashTok.length} chars). Recommend >= 24 characters.`,
+    });
+  } else {
+    checks.push({ id: 'dashboard_token', status: 'pass', message: 'DASHBOARD_TOKEN is configured (stealth dashboard & SIEM feeds enabled).' });
+  }
+
+  // 4. TRUSTED_PROXY
+  const proxy = env.TRUSTED_PROXY?.trim() || 'none';
+  if (proxy === 'none' || proxy === 'cloudflare' || proxy === 'xff') {
+    checks.push({ id: 'trusted_proxy', status: 'pass', message: `TRUSTED_PROXY="${proxy}".` });
+  } else {
+    checks.push({
+      id: 'trusted_proxy',
+      status: 'fail',
+      message: `Invalid TRUSTED_PROXY="${proxy}".`,
+      fix: 'Set TRUSTED_PROXY to "none", "cloudflare", or "xff".',
+    });
+  }
+
+  // 5. ALERT_WEBHOOK_URL & PagerDuty pairing
+  const webhook = env.ALERT_WEBHOOK_URL?.trim() ?? '';
+  if (!webhook) {
+    checks.push({
+      id: 'alert_webhook',
+      status: 'warn',
+      message: 'ALERT_WEBHOOK_URL is unset — alerts will log to stdout only.',
+      fix: 'Set ALERT_WEBHOOK_URL to a Slack, Discord, PagerDuty, or SIEM webhook URL.',
+    });
+  } else if (!isValidHttpUrl(webhook)) {
+    checks.push({
+      id: 'alert_webhook',
+      status: 'fail',
+      message: `ALERT_WEBHOOK_URL is not a valid http(s) URL.`,
+      fix: 'Provide a full https:// webhook URL.',
+    });
+  } else {
+    checks.push({ id: 'alert_webhook', status: 'pass', message: 'ALERT_WEBHOOK_URL is configured and valid.' });
+    if (webhook.includes('events.pagerduty.com') && !(env.PAGERDUTY_ROUTING_KEY?.trim())) {
+      checks.push({
+        id: 'pagerduty_key',
+        status: 'fail',
+        message: 'PagerDuty webhook URL is set, but PAGERDUTY_ROUTING_KEY is missing.',
+        fix: 'Set PAGERDUTY_ROUTING_KEY to your PagerDuty Events v2 integration key.',
+      });
+    }
+  }
+
+  // 6. SIEM_PUSH_URL
+  const siemUrl = env.SIEM_PUSH_URL?.trim() ?? '';
+  if (siemUrl) {
+    if (!isValidHttpUrl(siemUrl)) {
+      checks.push({
+        id: 'siem_push',
+        status: 'fail',
+        message: 'SIEM_PUSH_URL is not a valid http(s) URL.',
+        fix: 'Provide a valid https:// SIEM ingestion endpoint (e.g. Splunk HEC).',
+      });
+    } else {
+      checks.push({
+        id: 'siem_push',
+        status: 'pass',
+        message: `SIEM_PUSH_URL configured (format=${env.SIEM_PUSH_FORMAT || 'ecs'}).`,
+      });
+    }
+  }
+
+  // 7. AI_PROVIDER + AI_API_KEY pairing
+  const aiProvider = env.AI_PROVIDER?.trim() || 'none';
+  if (aiProvider === 'none') {
+    checks.push({ id: 'ai_synthesizer', status: 'pass', message: 'AI synthesizer disabled (zero external API cost; deterministic polymorphic engine active).' });
+  } else if (aiProvider === 'gemini' || aiProvider === 'openai') {
+    if (!env.AI_API_KEY?.trim()) {
+      checks.push({
+        id: 'ai_synthesizer',
+        status: 'fail',
+        message: `AI_PROVIDER="${aiProvider}" is enabled, but AI_API_KEY is missing.`,
+        fix: 'Set AI_API_KEY (or set AI_PROVIDER=none to use the local engine).',
+      });
+    } else {
+      checks.push({
+        id: 'ai_synthesizer',
+        status: 'pass',
+        message: `AI synthesizer enabled (${aiProvider}, cap=${env.AI_MAX_CALLS_PER_HOUR || '30'}/hr).`,
+      });
+    }
+  } else {
+    checks.push({
+      id: 'ai_synthesizer',
+      status: 'fail',
+      message: `Unsupported AI_PROVIDER="${aiProvider}".`,
+      fix: 'Use "none", "gemini", or "openai".',
+    });
+  }
+
+  // 8. MIRROR_HEADERS_JSON validation
+  const mirrorRaw = env.MIRROR_HEADERS_JSON?.trim() ?? '';
+  if (mirrorRaw) {
+    try {
+      const parsed = JSON.parse(mirrorRaw) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('not an object');
+      }
+      checks.push({ id: 'mirror_headers', status: 'pass', message: 'MIRROR_HEADERS_JSON is valid JSON.' });
+    } catch {
+      checks.push({
+        id: 'mirror_headers',
+        status: 'fail',
+        message: 'MIRROR_HEADERS_JSON is not a valid JSON object.',
+        fix: 'Example: MIRROR_HEADERS_JSON=\'{"Server":"nginx"}\'',
+      });
+    }
+  }
+
+  const passCount = checks.filter((c) => c.status === 'pass').length;
+  const warnCount = checks.filter((c) => c.status === 'warn').length;
+  const failCount = checks.filter((c) => c.status === 'fail').length;
+
+  return {
+    ok: failCount === 0,
+    passCount,
+    warnCount,
+    failCount,
+    checks,
+  };
+}

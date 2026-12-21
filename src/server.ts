@@ -1,0 +1,36 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { configFromEnv } from './core/config.ts';
+import { buildDecoyCatalog } from './core/path-generator.ts';
+import { parseEnvFile } from './core/doctor.ts';
+import { createTarpitServer } from './adapters/node.ts';
+
+// Auto-load local .env if present (explicit process.env vars always take precedence)
+const envPath = path.resolve(process.cwd(), '.env');
+const fileEnv = fs.existsSync(envPath) ? parseEnvFile(fs.readFileSync(envPath, 'utf8')) : {};
+const mergedEnv: Record<string, string | undefined> = { ...fileEnv, ...process.env };
+
+const config = configFromEnv(mergedEnv);
+const port = Number(mergedEnv.PORT ?? 8787);
+
+const catalog = buildDecoyCatalog(config);
+
+const server = createTarpitServer(config, {
+  onEvent(event) {
+    console.log(JSON.stringify({ type: 'tokenmire_hit', ...event }));
+  },
+});
+
+server.listen(port, () => {
+  console.log(`[tokenmire] listening on http://localhost:${port}`);
+  console.log(`[tokenmire] active decoys: ${catalog.decoys.length} (window=${catalog.windowId}, robots=${catalog.robotsPaths.length})`);
+  if (config.dashboardToken) {
+    const prefix = (config.adminPathPrefix || '/_tarpit').replace(/\/+$/, '');
+    console.log(`[tokenmire] live dashboard: http://localhost:${port}${prefix}/dashboard?token=${config.dashboardToken}`);
+    console.log(`[tokenmire] SIEM feeds:     ${prefix}/siem/{ndjson,cef,ecs,ocsf,stix,canaries,ioc}`);
+  }
+  console.log(`[tokenmire] sample decoy paths:`);
+  for (const d of catalog.decoys.slice(0, 8)) {
+    console.log(`  - [${d.category}] ${d.path}${d.advertisedInRobots ? ' (in robots.txt)' : ''}`);
+  }
+});

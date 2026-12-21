@@ -1,0 +1,16 @@
+services:
+  tokenmire:
+    build: .
+    container_name: tokenmire
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8787}:8787"
+    env_file:
+      - .env
+    environment:
+      - PORT=8787
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

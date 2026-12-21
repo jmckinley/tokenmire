@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-and-typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Run full test suite with V8 coverage thresholds
+        run: npm run test:coverage
+      - name: Strict TypeScript typecheck
+        run: npx -y -p typescript tsc --noEmit
+      - name: Smoke-test CLI init & doctor
+        run: |
+          node src/cli.ts init --non-interactive --org ci --proxy cloudflare --out /tmp/ci.env
+          node src/cli.ts doctor --env /tmp/ci.env
+          rm -f /tmp/ci.env

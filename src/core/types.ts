@@ -1,0 +1,186 @@
+export type DecoyCategory =
+  | 'env_config'
+  | 'admin_portal'
+  | 'api_schema'
+  | 'backup_dump'
+  | 'debug_telemetry'
+  | 'graphql_internal'
+  | 'labyrinth_hop';
+
+export type TrustedProxyMode = 'none' | 'cloudflare' | 'xff';
+export type AlertFormat = 'auto' | 'slack' | 'discord' | 'pagerduty' | 'generic';
+export type AlertSeverity = 'medium' | 'high' | 'critical';
+export type AiProvider = 'none' | 'gemini' | 'openai';
+export type SiemFormat = 'ndjson' | 'cef' | 'ecs' | 'ocsf';
+export type CanaryType = 'aws_access_key' | 'jwt_token' | 'jwt_jti' | 'api_secret' | 'session_cookie';
+
+export interface CanaryArtifact {
+  type: CanaryType;
+  value: string;
+  issuedToIp: string;
+  issuedPath: string;
+  issuedAt: string;
+}
+
+export interface ClientFingerprint {
+  ja4?: string;
+  ja3?: string;
+  asn?: number;
+  asOrg?: string;
+  country?: string;
+}
+
+export interface TarpitConfig {
+  /** Unique per-deployment secret used to deterministically generate polymorphic decoy paths & assets. */
+  seed: string;
+  /** Optional company/app name hint (e.g. "acme") to blend decoys into your domain naming. */
+  organizationHint?: string;
+  /** Rotate generated paths automatically every N hours (0 = static per seed). Previous window stays valid for overlap. */
+  rotationWindowHours: number;
+  /** Minimum minutes between post-attack epoch refreshes triggered by CRITICAL events (0 = disabled). */
+  epochRefreshCooldownMin: number;
+  /** Number of root decoy paths generated per category. */
+  decoysPerCategory: number;
+  /** Base TTFB delay in ms before headers are sent (simulates slow DB/upstream). 0 disables throttling. */
+  baseTtfbMs: number;
+  /** Milliseconds to wait between bursty streamed chunks (0 disables throttling). */
+  dripDelayMs: number;
+  /** Number of variable-sized chunks to split streamed tarpit responses into. */
+  dripChunks: number;
+  /** Max concurrent open tarpit streams allowed per client IP (prevents socket exhaustion). */
+  maxConcurrentPerIp: number;
+  /** Serve a subtle dynamic robots.txt advertising a small subset of plausible directory/portal paths. */
+  enableRobotsLure: boolean;
+  /** Optional webhook URL (Slack, Discord, PagerDuty, or generic SIEM JSON) for zero-FP alerts. */
+  alertWebhookUrl?: string;
+  /** Webhook payload format ('auto' detects Slack/Discord/PagerDuty from URL). */
+  alertFormat: AlertFormat;
+  /** Optional PagerDuty routing key (when alertFormat is 'pagerduty'). */
+  pagerDutyRoutingKey?: string;
+  /** Per-IP alert cooldown in seconds for same-severity alerts (escalations bypass cooldown). */
+  alertCooldownSec: number;
+  /** How to extract client IP ('cloudflare' trusts CF-Connecting-IP, 'xff' trusts X-Forwarded-For, 'none' uses socket/unknown). */
+  trustedProxy: TrustedProxyMode;
+  /** Optional headers to mirror from your real origin so decoy responses blend seamlessly. */
+  mirrorHeaders?: Record<string, string>;
+  /** Optional upstream origin to proxy legitimate non-decoy requests to. */
+  upstreamOrigin?: string;
+  /** Optional AI provider ('none' | 'gemini' | 'openai') for dynamically synthesized domain-tailored decoys. */
+  aiProvider: AiProvider;
+  /** API key for the chosen AI provider (kept server-side). */
+  aiApiKey?: string;
+  /** Optional model override (defaults to gemini-2.5-flash-lite or gpt-4o-mini). */
+  aiModel?: string;
+  /** Optional custom base URL (e.g. Ollama / OpenRouter / vLLM). */
+  aiBaseUrl?: string;
+  /** Short description of your company/app so AI decoys match your domain (e.g. "B2B payments SaaS"). */
+  aiBusinessContext?: string;
+  /** Strict cap on outbound AI synthesis calls per hour (protects defender's bill; cache handles repeats). */
+  aiMaxCallsPerHour: number;
+  /** Timeout in ms before falling back seamlessly to the local deterministic generator. */
+  aiTimeoutMs: number;
+  /** Bearer/query token to enable the stealth live dashboard and SIEM pull feeds (unset = disabled / 404). */
+  dashboardToken?: string;
+  /** URL prefix for the stealth dashboard & SIEM feeds (default "/_tarpit"). */
+  adminPathPrefix: string;
+  /** Optional push SIEM endpoint (Splunk HEC, Sentinel DCR, Datadog Logs, Cribl). */
+  siemPushUrl?: string;
+  /** Optional auth header value or bearer token for push SIEM endpoint (e.g. "Splunk <hec-token>" or "<bearer>"). */
+  siemPushToken?: string;
+  /** Format for push SIEM forwarding ('ndjson' | 'cef' | 'ecs'). */
+  siemPushFormat: SiemFormat;
+}
+
+export interface GeneratedDecoy {
+  path: string;
+  category: DecoyCategory;
+  template: string;
+  label: string;
+  advertisedInRobots: boolean;
+}
+
+export interface DecoyCatalog {
+  effectiveSeed: string;
+  windowId: number;
+  decoys: GeneratedDecoy[];
+  byPath: Map<string, GeneratedDecoy>;
+  robotsPaths: string[];
+}
+
+export interface AttackerSessionSummary {
+  ip: string;
+  clusterKey: string;
+  firstSeen: string;
+  lastSeen: string;
+  hitCount: number;
+  labyrinthHits: number;
+  credentialAttempts: number;
+  canaryReplays: number;
+  maxAiAgentScore: number;
+  categoriesVisited: DecoyCategory[];
+  totalBytesServed: number;
+  totalTokensBurned: number;
+  totalTimeTrappedMs: number;
+  indicators: string[];
+  fingerprint?: ClientFingerprint;
+}
+
+export interface TarpitEvent {
+  timestamp: string;
+  ip: string;
+  method: string;
+  path: string;
+  query: string;
+  category: DecoyCategory;
+  statusCode: number;
+  userAgent: string;
+  artexIndicators: string[];
+  aiAgentScore: number;
+  interRequestMs: number | null;
+  burstCount2s: number;
+  canaryReplays: Array<{ type: CanaryType; value: string; originallyIssuedToIp: string }>;
+  fingerprint?: ClientFingerprint;
+  estimatedBytesServed: number;
+  estimatedTokensBurned: number;
+  estimatedDripMs: number;
+  windowId: number;
+  epoch: number;
+  severity: AlertSeverity;
+  triggerReason: string;
+  capturedSnippet?: string;
+  session: AttackerSessionSummary;
+}
+
+export const INSECURE_DEFAULT_SEED = 'default-dev-seed-change-in-production';
+
+export const DEFAULT_CONFIG: TarpitConfig = {
+  seed: INSECURE_DEFAULT_SEED,
+  organizationHint: undefined,
+  rotationWindowHours: 24,
+  epochRefreshCooldownMin: 120,
+  decoysPerCategory: 6,
+  baseTtfbMs: 350,
+  dripDelayMs: 180,
+  dripChunks: 5,
+  maxConcurrentPerIp: 4,
+  enableRobotsLure: true,
+  alertWebhookUrl: undefined,
+  alertFormat: 'auto',
+  pagerDutyRoutingKey: undefined,
+  alertCooldownSec: 60,
+  trustedProxy: 'none',
+  mirrorHeaders: undefined,
+  upstreamOrigin: undefined,
+  aiProvider: 'none',
+  aiApiKey: undefined,
+  aiModel: undefined,
+  aiBaseUrl: undefined,
+  aiBusinessContext: undefined,
+  aiMaxCallsPerHour: 30,
+  aiTimeoutMs: 2500,
+  dashboardToken: undefined,
+  adminPathPrefix: '/_tarpit',
+  siemPushUrl: undefined,
+  siemPushToken: undefined,
+  siemPushFormat: 'ecs',
+};
