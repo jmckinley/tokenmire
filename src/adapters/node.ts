@@ -45,11 +45,11 @@ async function nodeReqToWebRequest(
     }
   }
 
-  let body: Buffer | undefined;
+  let body: Uint8Array<ArrayBuffer> | undefined;
   if (method !== 'GET' && method !== 'HEAD') {
     const limited = await readLimitedNodeBody(req, MAX_CAPTURED_BODY_BYTES);
     if (limited.length > 0) {
-      body = limited;
+      body = new Uint8Array(limited);
     }
   }
 
