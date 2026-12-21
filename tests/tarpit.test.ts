@@ -478,7 +478,7 @@ describe('High-Leverage Signals (Canary Replay, Cadence Fan-Out, JA4/ASN) & STIX
 
     // 2. Attacker rotates to IP 2 and replays the fake AKIA key in a query/header -> immediate CRITICAL!
     const rReplay = await engine.handle(
-      new Request(`https://example.test${debugDecoy.path}?key=${akiaMatch[1]}`, {
+      new Request(`https://example.test${debugDecoy.path}?key=${akiaMatch![1]}`, {
         headers: { 'cf-connecting-ip': '198.51.100.77' },
       }),
       { nowMs: t0 + 1500 },
@@ -532,7 +532,7 @@ describe('High-Leverage Signals (Canary Replay, Cadence Fan-Out, JA4/ASN) & STIX
       watchlists: { aws_access_key_ids: string[] };
       detection_queries: { aws_cloudtrail_kql: string; splunk_cloudtrail: string };
     };
-    assert.ok(canaries.watchlists.aws_access_key_ids.includes(akiaMatch[1]!));
-    assert.ok(canaries.detection_queries.aws_cloudtrail_kql.includes(akiaMatch[1]!));
+    assert.ok(canaries.watchlists.aws_access_key_ids.includes(akiaMatch![1]!));
+    assert.ok(canaries.detection_queries.aws_cloudtrail_kql.includes(akiaMatch![1]!));
   });
 });

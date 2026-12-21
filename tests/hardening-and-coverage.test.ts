@@ -91,8 +91,8 @@ describe('Security Regression Tests (SSRF, IP/JA4 Injection, Concurrency Race, O
   it('blocks protocol-relative SSRF in Cloudflare UPSTREAM_ORIGIN and rewrites Host header', async () => {
     const safe = buildSafeUpstreamUrl(new URL('https://edge.test//evil.com/steal?a=1'), 'https://origin.internal:8443');
     assert.ok(safe);
-    assert.equal(safe.origin, 'https://origin.internal:8443');
-    assert.equal(safe.pathname, '/evil.com/steal');
+    assert.equal(safe!.origin, 'https://origin.internal:8443');
+    assert.equal(safe!.pathname, '/evil.com/steal');
     assert.equal(buildSafeUpstreamUrl(new URL('https://edge.test/x'), 'javascript:alert(1)'), null);
 
     let forwardedUrl = '';

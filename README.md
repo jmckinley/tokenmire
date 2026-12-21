@@ -2,6 +2,7 @@
 
 > **Make AI hackers pay for your defense.**
 
+[![CI](https://github.com/jmckinley/tokenmire/actions/workflows/ci.yml/badge.svg)](https://github.com/jmckinley/tokenmire/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](./LICENSE)
 [![Provided AS-IS](https://img.shields.io/badge/Provided-AS--IS%20%7C%20No%20Warranty-64748b.svg)](./LICENSE)
 [![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/jmckinley/tokenmire)

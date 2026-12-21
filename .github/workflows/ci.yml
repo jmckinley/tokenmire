@@ -16,7 +16,9 @@ jobs:
       - name: Run full test suite with V8 coverage thresholds
         run: npm run test:coverage
       - name: Strict TypeScript typecheck
-        run: npx -y -p typescript tsc --noEmit
+        run: |
+          npm install --no-save --no-package-lock typescript @types/node
+          npx tsc --noEmit
       - name: Smoke-test CLI init & doctor
         run: |
           node src/cli.ts init --non-interactive --org ci --proxy cloudflare --out /tmp/ci.env

@@ -59,7 +59,7 @@ export function runConfigDoctor(
   const checks: DoctorCheck[] = [];
 
   // 1. Node.js version check (>= 22.18)
-  const [major, minor] = nodeVersion.split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const [major, minor] = nodeVersion.split('.').map((n: string) => Number.parseInt(n, 10) || 0);
   if (major! > 22 || (major === 22 && minor! >= 18)) {
     checks.push({ id: 'node_version', status: 'pass', message: `Node.js v${nodeVersion} supports native TypeScript.` });
   } else {

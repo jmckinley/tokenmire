@@ -99,7 +99,7 @@ describe('Simulated Full ARTEX Multi-Agent Kill Chain (E2E)', () => {
     const envText = await envRes.response!.text();
     const hopMatch = envText.match(/(?:INTERNAL_SYNC_PATH|sync_path|tokenRefresh|token_endpoint|token\.exchange)[=:"\s]+(\/[^\s",]+)/);
     assert.ok(hopMatch, `Should extract a labyrinth hop URL from env_config:\n${envText}`);
-    nextUrl = new URL(hopMatch[1]!, 'https://paygrid.test').toString();
+    nextUrl = new URL(hopMatch![1]!, 'https://paygrid.test').toString();
 
     for (let depth = 1; depth <= 5; depth++) {
       const hopRes = await engine.handle(
@@ -161,7 +161,7 @@ describe('Format, Compression & Protocol Edge Cases', () => {
     // 1. Real gunzip test on .sql.gz
     const sqlGz = catalog.decoys.find((d) => d.category === 'backup_dump' && d.path.endsWith('.sql.gz'));
     assert.ok(sqlGz, 'Expected at least one .sql.gz backup decoy');
-    const sqlGzRes = await engine.handle(new Request(`https://example.test${sqlGz.path}`));
+    const sqlGzRes = await engine.handle(new Request(`https://example.test${sqlGz!.path}`));
     const sqlGzBuf = Buffer.from(await sqlGzRes.response!.arrayBuffer());
     const unzippedSql = zlib.gunzipSync(sqlGzBuf).toString('utf8');
     assert.ok(unzippedSql.includes('INSERT INTO '), 'Decompressed .sql.gz should contain valid SQL INSERT');
@@ -169,7 +169,7 @@ describe('Format, Compression & Protocol Edge Cases', () => {
     // 2. Real gunzip test on .json.gz
     const jsonGz = catalog.decoys.find((d) => d.category === 'backup_dump' && d.path.endsWith('.json.gz'));
     assert.ok(jsonGz, 'Expected at least one .json.gz backup decoy');
-    const jsonGzRes = await engine.handle(new Request(`https://example.test${jsonGz.path}`));
+    const jsonGzRes = await engine.handle(new Request(`https://example.test${jsonGz!.path}`));
     const jsonGzBuf = Buffer.from(await jsonGzRes.response!.arrayBuffer());
     const parsedJsonGz = JSON.parse(zlib.gunzipSync(jsonGzBuf).toString('utf8')) as { records: unknown[] };
     assert.ok(Array.isArray(parsedJsonGz.records) && parsedJsonGz.records.length >= 10);
