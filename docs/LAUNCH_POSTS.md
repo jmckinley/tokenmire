@@ -1,68 +1,63 @@
-# TokenMire Launch Posts (Ready to Copy & Paste)
+# TokenMire Launch Posts
 
-All posts are written in a factual, open-source, no-hype tone consistent with TokenMire's MIT AS-IS license.
+Draft posts for Hacker News, Reddit, and LinkedIn. Written plain and direct so they read like an actual engineer sharing a side project.
 
 ---
 
 ## 1. Hacker News (`Show HN`)
 
-**Title:** `Show HN: TokenMire – Open-source polymorphic edge tarpit to slow down AI hacking agents`
+**Title:** `Show HN: TokenMire - Polymorphic edge tarpit for AI hacking agents`
 
 **URL:** `https://github.com/jmckinley/tokenmire`
 
 **Top Comment:**
-> Hi HN — I built **TokenMire**, a small, zero-dependency, MIT-licensed passive tarpit designed to slow down autonomous offensive AI frameworks (like ARTEX and its forks) and give lean security teams high-signal telemetry.
+> Hey HN, I put together TokenMire, a small MIT-licensed passive tarpit with zero runtime dependencies. It runs on Cloudflare Workers, Node/Express, or Docker and is aimed at slowing down autonomous offensive agents like ARTEX and its forks.
 >
-> Traditional static honeypots are easy to blocklist in a single PR because their URLs, headers, and templates are hardcoded. TokenMire takes a different approach:
+> Most static honeypots stop working pretty fast because their URLs, headers, and templates are hardcoded and easy to skip. A few things I tried to do differently here:
 >
-> - **Per-deployment polymorphism + rotation:** Every deployment derives its decoy paths and synthetic named assets (domains, SQL tables, credentials, HTML portals) from a private `TARPIT_SEED` + 24h time window + cooldown-gated post-attack epoch refresh (with graceful overlap so in-flight sessions don't hit sudden 404s).
-> - **4 stateless labyrinth hop grammars:** Follow-up breadcrumbs use 4 distinct URL shapes (REST IDs, signed query cursors, nested org slugs, underscore routes) verifiable across edge isolates without a database.
-> - **Syntactically valid fake assets:** Base64URL JSON JWTs, Base32 `[A-Z2-7]` AWS `AKIA` keys, valid bcrypt hashes, true `.gz` gzip streams, monotonic pagination, and strict `405`/`400` method semantics—no bespoke `X-*` tarpit headers.
-> - **Closed-loop canary replay & SIEM feeds:** Tracks issued fake keys/JWTs and escalates to `CRITICAL` if an automated agent replays one (even across rotated IPs), plus pull/push feeds for CEF, ECS, OCSF v1.3, STIX 2.1, NDJSON, Canary Watchlists, and WAF IP lists.
-> - **Optional AI decoy synthesizer:** Off by default ($0 cost), or plug in Gemini Flash-Lite / OpenAI / local Ollama with caching and a strict hourly call cap.
+> - Per-deployment path and asset generation: decoy routes, fake domains, SQL table names, and login pages are derived from a private `TARPIT_SEED`, rotate on a 24h window, and bump an epoch after critical hits (with overlap so in-flight sessions don't suddenly 404).
+> - Four stateless hop URL shapes (REST IDs, signed query cursors, nested org slugs, underscore routes) so follow-up links aren't trivial to filter with one regex, and any edge isolate can verify them without a DB.
+> - Realistic fake payloads: decodable Base64URL JWTs, Base32 `AKIA` keys, valid bcrypt hashes, actual gzip streams for `.gz` paths, consistent pagination totals, and `405`/`400` responses for bad methods. No custom `X-*` tarpit headers.
+> - Canary replay tracking: keeps an LRU of issued fake keys/JWTs and escalates to critical if an agent replays one later, even from a different IP. Also exports CEF, ECS, OCSF, STIX 2.1, NDJSON, CloudTrail canary watchlists, and a plain-text WAF IP list.
+> - Optional LLM synthesis (off by default): if you want domain-specific decoys, you can wire up Gemini Flash-Lite, OpenAI, or local Ollama behind a cache and an hourly call cap.
 >
-> It's 100% passive (no hack-back), provided AS-IS under MIT, and runs on Cloudflare Workers, Node.js/Express, or Docker (`ghcr.io/jmckinley/tokenmire:latest`). Would love red-team critiques, evasion ideas, or PRs (especially Cloudflare KV/DO state, Vercel/Fastly adapters, and new decoy formats).
+> Strictly passive (no hack-back), MIT licensed, provided as-is. Code is here: https://github.com/jmckinley/tokenmire
+>
+> I'd love feedback from anyone doing blue-team or red-team work on what tells are still obvious or what edge adapters / state backends (Cloudflare KV, Durable Objects, Redis) would make it more useful.
 
 ---
 
 ## 2. Reddit (`r/netsec` / `r/blueteamsec`)
 
-**Title:** `TokenMire: Open-source polymorphic edge tarpit & canary-replay detector for autonomous AI hacking agents (ARTEX, etc.)`
+**Title:** `TokenMire: Open-source polymorphic tarpit and canary-replay detector for autonomous AI scanners (ARTEX, etc.)`
 
 **Body:**
-> Released **TokenMire** (MIT, zero runtime dependencies) — a passive deception layer you can drop in front of a web app (Cloudflare Workers, Express/Node middleware, or Docker sidecar) to slow down autonomous AI pentest/hacking agents and alert your SOC.
+> I built an MIT-licensed passive tarpit called TokenMire (zero runtime deps, runs on Cloudflare Workers, Node/Express, or Docker) to slow down autonomous AI pentest agents like ARTEX and get cleaner signal in SIEMs.
 >
-> **Why we built it:**
-> After red-teaming a basic honeypot from an ARTEX maintainer's perspective, we realized static paths, invalid Base64 JWTs, `.sql.gz` files serving plain text, and bespoke `X-*` headers get caught in 1–3 requests. TokenMire addresses those tells with:
-> - Per-seed polymorphic decoy catalogs + 24h rotation + post-attack epoch refresh (with overlap)
-> - 4 stateless labyrinth hop URL grammars (resists single-regex skip-lists)
-> - Syntactically valid synthetic assets (real Base64URL JWTs, Base32 AWS `AKIA`, valid bcrypt, real gzip streams)
-> - Closed-loop **Canary Replay Detection** (catches an agent replaying a fake JWT/AKIA even after rotating IPs) + parallel worker fan-out scoring + Cloudflare JA4/ASN capture
-> - Built-in Slack/Discord/PagerDuty escalating alerts + 7 SIEM/TI feeds (CEF, ECS, OCSF, STIX 2.1, NDJSON, Canary Watchlists with CloudTrail KQL/Splunk queries, and WAF IOC lists)
+> After auditing an initial prototype from an attacker's perspective, a bunch of obvious tells stood out: static paths, invalid base64 in fake JWTs, `.sql.gz` endpoints returning plain text, and custom `X-*` headers. To get past those:
 >
-> **Repo:** https://github.com/jmckinley/tokenmire  
-> **Container:** `ghcr.io/jmckinley/tokenmire:latest`  
-> **Overview Deck (PDF):** https://github.com/jmckinley/tokenmire/releases/latest/download/TokenMire-Deck.pdf
+> - Paths and fake asset names are generated per `TARPIT_SEED`, rotate every 24h, and refresh on a cooldown after critical hits (keeping the previous window/epoch valid for overlap).
+> - Paginated follow-up links use 4 different stateless URL patterns so a single regex won't skip them.
+> - Fake credentials match real formats (Base64URL JSON JWTs, Base32 `AKIA` keys, bcrypt hashes, real gzip streams).
+> - Tracks issued fake keys/tokens in memory and flags a critical alert if a client replays one, even after rotating IPs. Also scores bursty parallel fan-out and logs Cloudflare JA4/ASN when available.
+> - Ships with Slack/Discord/PagerDuty webhooks, a token-gated dashboard (returns 404 when unauthenticated), and pull/push feeds for CEF, ECS, OCSF, STIX 2.1, NDJSON, CloudTrail canary watchlists, and WAF IP blocklists.
 >
-> Strictly passive (no counter-exploitation), MIT licensed, provided AS-IS. Feedback and PRs welcome—especially red-team findings on any tells we missed.
+> Repo: https://github.com/jmckinley/tokenmire  
+> Container: `ghcr.io/jmckinley/tokenmire:latest`  
+> Overview PDF: https://github.com/jmckinley/tokenmire/releases/latest/download/TokenMire-Deck.pdf
+>
+> Passive only, MIT licensed, as-is. Curious what red-teamers here would look for to spot it.
 
 ---
 
-## 3. LinkedIn (Security / AppSec / DevOps Audience)
+## 3. LinkedIn
 
-> Autonomous AI hacking frameworks like ARTEX have changed the economics of web reconnaissance—chaining mundane exposures at machine speed.
+> Automated offensive tools like ARTEX have made web recon much faster, chaining common misconfigurations without a human in the loop.
 >
-> I just open-sourced **TokenMire** (MIT license, zero dependencies) for blue teams and developers to fork, test, and enhance: https://github.com/jmckinley/tokenmire
+> I open-sourced a small MIT-licensed project called TokenMire for anyone who wants to experiment with passive deception against these agents: https://github.com/jmckinley/tokenmire
 >
-> The idea is simple: instead of relying on static honeypots that get blocklisted in 24 hours, TokenMire generates a unique, rotating decoy surface per deployment—complete with syntactically valid fake assets, adaptive slow-drip latency, and stateless labyrinth hops that consume an automated agent's time and LLM token budget.
+> Instead of static honeypot URLs that get added to a skip-list overnight, each deployment generates its own rotating decoy paths and synthetic assets (decodable fake JWTs, Base32 AWS keys, gzipped SQL dumps, paginated APIs) from a private seed. If an agent follows the links or replays a fake credential, TokenMire slows down the responses and alerts your team.
 >
-> What's included out of the box:
-> - Cloudflare Workers, Node.js/Express middleware, and Docker Compose support
-> - Closed-loop Canary Replay detection (flags when an agent actually parses and replays a fake credential)
-> - Escalating Slack, Discord, and PagerDuty alerts
-> - Native SIEM & threat-intel feeds: CEF, ECS, OCSF (AWS Security Lake), STIX 2.1, Canary Watchlists, and WAF IP blocklists
-> - Optional, budget-capped AI decoy synthesis (Gemini / OpenAI / local Ollama)
+> It runs on Cloudflare Workers, Node/Express, or Docker with zero runtime dependencies, and outputs Slack/Discord/PagerDuty alerts plus CEF, ECS, OCSF, STIX 2.1, and WAF IP feeds. There's also an optional, budget-capped hook for Gemini, OpenAI, or local Ollama if you want custom decoys.
 >
-> It's purely open source (MIT, provided AS-IS) and built to be extended by the community. Check out the repo or the 10-slide overview PDF in the v1.0.0 release, and feel free to open a PR or red-team it!
->
-> #Cybersecurity #AppSec #BlueTeam #OpenSource #AISecurity #CloudflareWorkers
+> Free, MIT licensed, provided as-is. Contributions, red-team critiques, and forks are welcome.
