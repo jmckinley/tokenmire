@@ -19,3 +19,29 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+===============================================================================
+ADDITIONAL DISCLAIMER — NO WARRANTY, NO LEGAL ADVICE, NO LIABILITY
+===============================================================================
+
+1. NO SECURITY WARRANTY: This Software is an experimental defensive deception
+   utility provided strictly "AS IS" and "AS AVAILABLE." The authors and
+   contributors make no representation, warranty, or guarantee that the
+   Software will prevent, detect, mitigate, or stop any cyberattack, intrusion,
+   data breach, denial-of-service event, or unauthorized access.
+
+2. NO LEGAL ADVICE & USER RESPONSIBILITY: Nothing in this repository or its
+   documentation constitutes legal, compliance, or security advice. You are
+   solely responsible for determining whether deploying this Software complies
+   with all applicable local, state, national, and international laws,
+   regulations, contracts, and cloud/provider terms of service, and for
+   obtaining all required authorizations before deploying it on any network
+   or infrastructure.
+
+3. ASSUMPTION OF RISK & LIMITATION OF LIABILITY: You assume all risk arising
+   from the download, configuration, deployment, and use of this Software,
+   including but not limited to service disruption, downtime, false positives,
+   false negatives, data loss, third-party cloud/LLM API charges, or legal
+   claims. To the maximum extent permitted by applicable law, the authors and
+   contributors disclaim all liability for any direct, indirect, incidental,
+   special, consequential, exemplary, or punitive damages of any kind.

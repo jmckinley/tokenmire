@@ -3,10 +3,12 @@
 > **Make AI hackers pay for your defense.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](./LICENSE)
-[![Passive & CISO-Safe](https://img.shields.io/badge/Posture-100%25%20Passive%20%26%20CISO--Safe-38bdf8.svg)](./SECURITY.md)
-[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/YOUR_ORG/tokenmire)
+[![Provided AS-IS](https://img.shields.io/badge/Provided-AS--IS%20%7C%20No%20Warranty-64748b.svg)](./LICENSE)
+[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/jmckinley/tokenmire)
 
-A **nimble, zero-dependency, legally safe passive tarpit & AI deception layer** built to trap **ARTEX** and other autonomous offensive AI agents (ScopeWeaver, AntiFox, PentAGI, HexStrike), drain their LLM token budgets, and deliver zero-false-positive alerts and SIEM feeds.
+A **nimble, zero-dependency passive tarpit & AI deception utility** built to slow down **ARTEX** and other autonomous offensive AI agents (ScopeWeaver, AntiFox, PentAGI, HexStrike), consume their LLM token budgets, and emit SIEM/alert telemetry.
+
+> **Disclaimer:** TokenMire is provided **"AS IS"** with **no warranty and no liability** (see [LICENSE](./LICENSE) and [Disclaimer](#disclaimer--limitation-of-liability) below). It does not constitute legal or security advice and makes no guarantee of preventing or detecting any attack. Use strictly on infrastructure you own or are explicitly authorized to protect, at your own risk.
 
 ---
 
@@ -71,5 +73,12 @@ node src/cli.ts paths --seed <seed> --org acme   # Preview polymorphic decoy cat
 node src/cli.ts test-alert --format slack        # Preview or send a test alert (--webhook <url> --send)
 ```
 
-## Pitch Deck
-* Executive PDF deck: [docs/TokenMire-Deck.pdf](./docs/TokenMire-Deck.pdf) (editable source: [docs/tokenmire-deck.html](./docs/tokenmire-deck.html))
+## Contributing & Pitch Deck
+* **Want to enhance TokenMire?** See [CONTRIBUTING.md](./CONTRIBUTING.md) for the codebase map and high-impact enhancement ideas (new edge adapters, decoy formats, SIEM feeds, KV/Redis backends).
+* **Overview PDF deck:** [docs/TokenMire-Deck.pdf](./docs/TokenMire-Deck.pdf) (editable source: [docs/tokenmire-deck.html](./docs/tokenmire-deck.html))
+
+---
+
+## Disclaimer & Limitation of Liability
+
+TokenMire is provided **"AS IS"**, without warranty of any kind, express or implied, including without limitation warranties of merchantability, fitness for a particular purpose, non-infringement, or security effectiveness. The authors and contributors assume **zero liability** for any direct, indirect, incidental, consequential, or other damages—including downtime, service disruption, data loss, false positives/negatives, third-party cloud/LLM API bills, or legal/regulatory claims—arising from the use or inability to use this software. You are solely responsible for reviewing the code, testing before production use, and ensuring compliance with all applicable laws and agreements. See [LICENSE](./LICENSE) and [SECURITY.md](./SECURITY.md) for full terms.

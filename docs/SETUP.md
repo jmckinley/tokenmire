@@ -1,6 +1,8 @@
 # TokenMire Installation, Configuration & SIEM Integration Guide
 
-This guide walks through deploying **TokenMire** in production across Cloudflare Workers, Node.js/Express, Docker/Nginx, and wiring it into Slack, PagerDuty, and your SIEM/WAF stack.
+> **Disclaimer (No Warranty / No Liability):** TokenMire is provided strictly **"AS IS"** under the [MIT License](../LICENSE) with no warranties or guarantees of any kind. You are solely responsible for testing in a non-production environment first, ensuring authorization and legal/compliance approval for your jurisdiction, and managing any third-party cloud, Cloudflare, or AI API costs.
+
+This guide walks through deploying **TokenMire** across Cloudflare Workers, Node.js/Express, Docker/Nginx, and wiring it into Slack, PagerDuty, and your SIEM/WAF stack.
 
 ---
 

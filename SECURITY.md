@@ -1,23 +1,26 @@
-# Security Policy & Legal Posture
+# Security Policy & Disclaimer
 
-## 100% Passive / Zero "Hack-Back" Guarantee
-
-**TokenMire is strictly passive defensive deception software.** It is engineered to be safe for corporate legal, compliance, and CISO sign-off:
-
-- **No Counter-Exploitation:** TokenMire never executes code on remote clients, never delivers exploit payloads, never performs active scans against inbound IPs, and never embeds offensive prompt-injection attacks aimed at compromising attacker infrastructure.
-- **Inert Synthetic Assets Only:** All generated JWTs, AWS `AKIA` keys, bcrypt hashes, database strings, and records are 100% synthetic, non-functional decoys.
-- **No Impact on Legitimate Traffic:** Decoy routes are cryptographically derived from your private `TARPIT_SEED` and are never linked from your real application. In Node.js/Express middleware mode, non-decoy routes are skipped before touching request body streams.
-- **Built-In Resource Safety:** Bounded per-IP concurrency caps (`MAX_CONCURRENT_PER_IP`), 4 KB body-read limits on decoy POSTs, bounded LRU maps, and strict hourly AI call budgets (`AI_MAX_CALLS_PER_HOUR`) prevent self-inflicted DoS or runaway API bills.
-- **Stealth Admin Surface:** The Live Dashboard and SIEM pull feeds are disabled (`404`) by default unless `DASHBOARD_TOKEN` is configured, and unauthenticated requests always receive a plain `404` with no `401`/`403` fingerprint.
+> **IMPORTANT DISCLAIMER — NO WARRANTY, NO LIABILITY, NO LEGAL ADVICE:**
+> TokenMire is provided strictly **"AS IS"** under the [MIT License](./LICENSE) with **no warranties or guarantees of any kind**. Nothing in this document or repository constitutes legal, regulatory, or professional security advice. You deploy and operate this software **entirely at your own risk** and are solely responsible for verifying authorization, compliance with applicable laws and provider terms, and operational impact in your environment.
 
 ---
 
-## Reporting a Vulnerability
+## Passive Design Overview (Intended Behavior, Not a Warranty)
 
-If you discover a security vulnerability in TokenMire (such as a bypass, SSRF, XSS, DoS vector, or fingerprint leak):
+TokenMire is *intended* to operate as a passive defensive deception utility:
+
+- **No Active Counter-Exploitation:** The codebase is designed not to execute code on remote clients, deliver exploit payloads, scan inbound IPs, or embed offensive prompt-injection payloads.
+- **Synthetic Data Only:** Generated JWTs, AWS-formatted keys, hashes, database strings, and records are intended to be synthetic, non-functional decoys.
+- **Operator Responsibility:** You are solely responsible for reviewing the source code, testing in staging, configuring rate limits/caps (`MAX_CONCURRENT_PER_IP`, `AI_MAX_CALLS_PER_HOUR`), protecting your secrets (`TARPIT_SEED`, `DASHBOARD_TOKEN`, `AI_API_KEY`), and monitoring third-party cloud or AI API usage costs.
+
+---
+
+## Reporting a Vulnerability (Best-Effort, No SLA)
+
+If you discover a potential security issue in TokenMire:
 
 1. **Do not** open a public GitHub issue with exploit details.
-2. Use GitHub's **Private Vulnerability Reporting** ("Report a vulnerability" under the Security tab) or email your maintainer security contact directly.
-3. Include a minimal reproduction, affected file/line, and suggested mitigation.
+2. Use GitHub's **Private Vulnerability Reporting** under the Security tab.
+3. Include a minimal reproduction and affected file/line.
 
-We aim to acknowledge reports within **48 hours** and publish fixes promptly.
+Reports are reviewed on a **strictly voluntary, best-effort basis** with no guaranteed response time, SLA, or obligation to issue patches or updates.

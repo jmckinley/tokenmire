@@ -4,6 +4,11 @@
   "description": "TokenMire — Polymorphic passive tarpit, AI deception layer, and LLM token-burner to defend against ARTEX and autonomous AI hacking agents.",
   "type": "module",
   "license": "MIT",
+  "homepage": "https://github.com/jmckinley/tokenmire",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jmckinley/tokenmire.git"
+  },
   "bin": {
     "tokenmire": "./src/cli.ts"
   },
