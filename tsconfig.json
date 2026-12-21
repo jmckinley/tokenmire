@@ -9,6 +9,7 @@
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
+    "types": ["node"],
     "lib": ["ES2023", "WebWorker"]
   },
   "include": ["src/**/*.ts", "tests/**/*.ts"]
