@@ -3,8 +3,9 @@ main = "src/adapters/cloudflare.ts"
 compatibility_date = "2026-12-01"
 
 [vars]
-# REQUIRED: Change this to a unique secret per deployment (or use `wrangler secret put TARPIT_SEED`)
-TARPIT_SEED = "change-me-to-a-unique-deployment-seed"
+# REQUIRED: Set TARPIT_SEED as an encrypted Worker secret (do NOT uncomment here if using `wrangler secret put`):
+#   npx wrangler secret put TARPIT_SEED
+#   npx wrangler secret put DASHBOARD_TOKEN
 # Optional: company/app prefix to blend decoys into your naming conventions
 # TARPIT_ORG_HINT = "acme"
 # Auto-rotate generated paths every 24h (previous window remains valid for graceful overlap)
