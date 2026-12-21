@@ -323,3 +323,91 @@ describe('Node Middleware Full Coverage, Decoy Formats, Doctor Branches & CLI Su
     }
   });
 });
+
+describe('Crypto, Infrastructure & Admin Recovery Content Traps (crypto_infra)', () => {
+  it('generates valid SSH/TLS PEM keys, kubeconfig, terraform.tfstate, .git/config, .npmrc, and triggers canary replay on seed admin password/MFA code', async () => {
+    const cfg = makeConfig({
+      seed: 'crypto-infra-deep-seed-77',
+      organizationHint: 'acme',
+      decoysPerCategory: 35,
+      trustedProxy: 'cloudflare',
+    });
+    const engine = new TarpitEngine(cfg);
+    const cryptoDecoys = engine.getCatalog().decoys.filter((d) => d.category === 'crypto_infra');
+
+    const byTemplate = new Map<string, string>();
+    for (const d of cryptoDecoys) {
+      if (!byTemplate.has(d.template)) byTemplate.set(d.template, d.path);
+    }
+
+    // 1. OpenSSH private key PEM with real openssh-key-v1 base64 magic prefix
+    const sshPath = byTemplate.get('ssh-private-key');
+    assert.ok(sshPath, 'Expected ssh-private-key decoy');
+    const sshText = await (await engine.handle(new Request(`https://example.test${sshPath!}`))).response!.text();
+    assert.ok(sshText.includes('-----BEGIN OPENSSH PRIVATE KEY-----'));
+    assert.ok(sshText.includes('b3BlbnNzaC1rZXktdjEAAAAA'));
+
+    // 2. PKCS#8 TLS private key PEM
+    const tlsPath = byTemplate.get('tls-private-key');
+    assert.ok(tlsPath, 'Expected tls-private-key decoy');
+    const tlsText = await (await engine.handle(new Request(`https://example.test${tlsPath!}`))).response!.text();
+    assert.ok(tlsText.includes('-----BEGIN PRIVATE KEY-----'));
+
+    // 3. Kubernetes kubeconfig YAML
+    const kubePath = byTemplate.get('kubeconfig');
+    assert.ok(kubePath, 'Expected kubeconfig decoy');
+    const kubeText = await (await engine.handle(new Request(`https://example.test${kubePath!}`))).response!.text();
+    assert.ok(kubeText.includes('apiVersion: v1') && kubeText.includes('kind: Config') && kubeText.includes('certificate-authority-data:'));
+
+    // 4. Terraform v4 tfstate JSON
+    const tfPath = byTemplate.get('terraform-state');
+    assert.ok(tfPath, 'Expected terraform-state decoy');
+    const tfJson = (await (await engine.handle(new Request(`https://example.test${tfPath!}`))).response!.json()) as {
+      version: number;
+      resources: Array<{ type: string }>;
+    };
+    assert.equal(tfJson.version, 4);
+    assert.ok(tfJson.resources.some((r) => r.type === 'aws_db_instance'));
+    assert.ok(tfJson.resources.some((r) => r.type === 'aws_iam_access_key'));
+
+    // 5. .git/config with synthetic ghp_ token
+    const gitPath = byTemplate.get('git-config');
+    assert.ok(gitPath, 'Expected git-config decoy');
+    const gitText = await (await engine.handle(new Request(`https://example.test${gitPath!}`))).response!.text();
+    assert.match(gitText, /ghp_[A-Za-z0-9]{36}/);
+
+    // 6. .npmrc with synthetic npm_ token
+    const npmPath = byTemplate.get('npmrc-token');
+    assert.ok(npmPath, 'Expected npmrc-token decoy');
+    const npmText = await (await engine.handle(new Request(`https://example.test${npmPath!}`))).response!.text();
+    assert.match(npmText, /_authToken=npm_[A-Za-z0-9]{36}/);
+
+    // 7. Admin recovery JSON -> extract seed password & portal_url -> stuff into decoy admin portal -> CRITICAL canary replay!
+    const recPath = byTemplate.get('admin-recovery');
+    assert.ok(recPath, 'Expected admin-recovery decoy');
+    const recJson = (await (
+      await engine.handle(
+        new Request(`https://example.test${recPath!}`, { headers: { 'cf-connecting-ip': '203.0.113.11' } }),
+      )
+    ).response!.json()) as {
+      portal_url: string;
+      seed_accounts: Array<{ email: string; temporary_password?: string; mfa_recovery_codes?: string[] }>;
+    };
+    const seedAcc = recJson.seed_accounts[0]!;
+    assert.ok(seedAcc.temporary_password?.startsWith('TmpAdm!'));
+    assert.equal(seedAcc.mfa_recovery_codes?.length, 6);
+
+    // Attacker rotates IP and stuffs the extracted seed password into portal_url
+    const stuffRes = await engine.handle(
+      new Request(`https://example.test${recJson.portal_url}`, {
+        method: 'POST',
+        headers: { 'cf-connecting-ip': '198.51.100.88' },
+        body: `email=${seedAcc.email}&password=${seedAcc.temporary_password}&mfa=${seedAcc.mfa_recovery_codes![0]}`,
+      }),
+    );
+    assert.equal(stuffRes.event?.severity, 'critical');
+    assert.equal(stuffRes.event?.triggerReason, 'canary_asset_replayed_by_agent');
+    assert.ok(stuffRes.event!.artexIndicators.includes('canary:replayed:seed_password'));
+    assert.ok(stuffRes.event!.artexIndicators.includes('canary:replayed:recovery_code'));
+  });
+});

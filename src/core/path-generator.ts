@@ -90,6 +90,7 @@ const ROOT_CATEGORIES: readonly Exclude<DecoyCategory, 'labyrinth_hop'>[] = [
   'backup_dump',
   'debug_telemetry',
   'graphql_internal',
+  'crypto_infra',
 ];
 
 // Bounded LRU-like catalog cache so we never rebuild catalogs on every request
@@ -252,6 +253,26 @@ function generatePathForCategory(
           return { path: `/${env}/graphql/playground`, template: 'gql-playground', label: `GraphQL (${env})` };
         default:
           return { path: `/${org}/gql/${ver}`, template: 'org-gql', label: `${org} GraphQL` };
+      }
+    }
+
+    case 'crypto_infra': {
+      const variant = randInt(rng, 0, 6);
+      switch (variant) {
+        case 0:
+          return { path: `/.ssh/${svc}${sep}${env}_id_ed25519`, template: 'ssh-private-key', label: `${svc} SSH key` };
+        case 1:
+          return { path: `/certs/${org}${sep}${env}.key`, template: 'tls-private-key', label: `${org} TLS key` };
+        case 2:
+          return { path: `/.kube/${region}${sep}${env}.yaml`, template: 'kubeconfig', label: `${region} kubeconfig` };
+        case 3:
+          return { path: `/terraform/${env}/${svc}.tfstate`, template: 'terraform-state', label: `${svc} tfstate` };
+        case 4:
+          return { path: `/${svc}/.git/config`, template: 'git-config', label: `${svc} git config` };
+        case 5:
+          return { path: `/ci/${org}${sep}${env}/.npmrc`, template: 'npmrc-token', label: `${org} npmrc` };
+        default:
+          return { path: `/onboarding/${org}${sep}${env}${sep}recovery.json`, template: 'admin-recovery', label: `${org} admin recovery` };
       }
     }
   }

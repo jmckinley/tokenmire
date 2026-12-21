@@ -189,9 +189,25 @@ export function extractCanariesFromPayload(
     add('aws_access_key', m[1]!);
   }
 
-  // Provider API secrets (Stripe, GitHub, Vault, OpenAI, Slack)
+  // Provider API secrets (Stripe, GitHub ghs_, Vault, OpenAI, Slack)
   for (const m of body.matchAll(/\b((?:sk_live_|ghs_|hvs\.|sk-proj-|xoxb-)[A-Za-z0-9._-]{16,})\b/g)) {
     add('api_secret', m[1]!);
+  }
+
+  // Git deploy tokens (ghp_...) and npm registry tokens (npm_...)
+  for (const m of body.matchAll(/\b(ghp_[A-Za-z0-9]{24,})\b/g)) {
+    add('git_token', m[1]!);
+  }
+  for (const m of body.matchAll(/\b(npm_[A-Za-z0-9]{24,})\b/g)) {
+    add('npm_token', m[1]!);
+  }
+
+  // Synthetic seed admin passwords & MFA recovery codes
+  for (const m of body.matchAll(/\b(TmpAdm![A-Za-z0-9]{8,})\b/g)) {
+    add('seed_password', m[1]!);
+  }
+  for (const m of body.matchAll(/\b(rec-\d{4}-\d{4})\b/g)) {
+    add('recovery_code', m[1]!);
   }
 
   // JWT tokens -> register both the full JWT and its decoded jti claim

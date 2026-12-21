@@ -627,11 +627,11 @@
         </div>
 
         <div class="card">
-          <h3>Syntactically Valid Randomized Assets</h3>
+          <h3>Syntactically Valid Content Traps (7 Categories)</h3>
           <ul class="clean">
-            <li><strong>Passes Basic Decoders:</strong> Base64URL JSON JWTs (<code>alg</code>, <code>typ</code>, <code>sub</code>, <code>iss</code>, <code>exp</code>), Base32 <code>[A-Z2-7]</code> AWS <code>AKIA</code> keys, and valid bcrypt hashes.</li>
-            <li><strong>Format &amp; Protocol Realism:</strong> Real gzip streams for <code>.gz</code> URLs, strict <code>405</code>/<code>400</code> method enforcement, monotonic pagination counts, and randomized schemas.</li>
-            <li><strong>Reduced Static Tells:</strong> No bespoke <code>X-*</code> tarpit headers, subtle <code>robots.txt</code> (2–4 plausible routes), and optional origin header mirroring.</li>
+            <li><strong>Crypto, SSH &amp; Cloud Keys:</strong> OpenSSH v1 PEM (<code>id_ed25519</code>), PKCS#8 TLS <code>.key</code>, Kubernetes <code>.kube/config</code>, Base32 AWS <code>AKIA</code> keys, and decodable Base64URL JWTs.</li>
+            <li><strong>Infra &amp; CI/CD Secrets:</strong> Terraform v4 <code>.tfstate</code> (RDS + IAM + S3), <code>.git/config</code> (<code>ghp_</code> tokens), <code>.npmrc</code> (<code>npm_</code> tokens), and <code>.env</code>/YAML/TOML configs.</li>
+            <li><strong>Accounts, Dumps &amp; Recovery:</strong> Seed admin passwords &amp; 8-digit MFA recovery codes linked to decoy portals, SQL/CSV/JSONL dumps (real <code>.gz</code> streams), and bcrypt hashes.</li>
           </ul>
         </div>
       </div>
@@ -807,7 +807,7 @@
     <div>
       <div class="eyebrow">Ready Today</div>
       <h1>Quickstart &amp; Open-Source Release</h1>
-      <p class="subtitle">Zero-dependency open-source release (27/27 automated tests passing, 94%+ V8 coverage) with interactive setup wizard, config doctor, Docker Compose, Cloudflare Workers, Live Dashboard, and 7 SIEM feeds.</p>
+      <p class="subtitle">Zero-dependency open-source release (28/28 automated tests passing, ~95% V8 coverage) with interactive setup wizard, config doctor, Docker Compose, Cloudflare Workers, Live Dashboard, and 7 SIEM feeds.</p>
 
       <div class="grid-2" style="margin-top:20px; grid-template-columns: 1.45fr 1fr;">
         <div class="code-box"><span class="code-comment"># 1. Interactive wizard (generates 0600 .env + random secrets)</span>
@@ -828,7 +828,7 @@
           <ul class="clean" style="margin-top:4px; font-size:13.5px;">
             <li><strong>60-Second DX:</strong> Interactive <code>init</code> wizard, <code>doctor</code> validator, <code>.env.example</code>, Docker Compose &amp; full SIEM setup guide.</li>
             <li><strong>Polymorphic Core:</strong> Per-seed decoys + 24h auto-rotation + 4 labyrinth hop grammars.</li>
-            <li><strong>Valid Fake Assets:</strong> Real JWTs, Base32 AWS keys, bcrypt, gzip + optional Gemini/OpenAI/Ollama synthesis.</li>
+            <li><strong>Valid Content Traps:</strong> SSH/TLS PEM keys, <code>.kube/config</code>, <code>.tfstate</code>, <code>.git/config</code>, <code>.npmrc</code>, seed admin passwords/MFA codes, JWTs, AWS keys, and gzipped SQL dumps.</li>
             <li><strong>SOC &amp; SIEM Ready:</strong> Cross-IP canary replay, Slack/Discord/PagerDuty alerts, Stealth Dashboard &amp; 7 SIEM feeds.</li>
           </ul>
         </div>

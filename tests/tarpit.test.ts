@@ -36,8 +36,8 @@ describe('Polymorphic decoy paths & multi-grammar labyrinth hops', () => {
     const catA = buildDecoyCatalog(makeConfig({ seed: 'acme-prod-99182', organizationHint: 'acme' }));
     const catB = buildDecoyCatalog(makeConfig({ seed: 'globex-edge-44710', organizationHint: 'globex' }));
 
-    assert.equal(catA.decoys.length, 36);
-    assert.equal(catB.decoys.length, 36);
+    assert.equal(catA.decoys.length, 42);
+    assert.equal(catB.decoys.length, 42);
 
     const setA = new Set(catA.decoys.map((d) => d.path));
     const overlap = catB.decoys.filter((d) => setA.has(d.path));

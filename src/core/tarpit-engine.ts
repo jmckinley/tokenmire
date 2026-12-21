@@ -337,11 +337,13 @@ export class TarpitEngine {
     }
 
     const depth = Math.max(1, Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
+    const adminPortalPath = hit.catalog.decoys.find((d) => d.category === 'admin_portal')?.path;
     const payload = generateDecoyPayload(this.config, hit.decoy, url, upperMethod, {
       bodyText,
       nowMs,
       windowId: hit.catalog.windowId,
       epoch: activeEpoch,
+      adminPortalPath,
     });
 
     // Optional nimble AI synthesis for 200 OK decoy payloads (cached + budget-capped, seamless fallback)

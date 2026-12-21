@@ -178,3 +178,240 @@ export function recentIsoTimestamp(rng: Rng, nowMs = Date.now()): string {
   const offsetMs = randInt(rng, 60_000, 14 * 86_400_000);
   return new Date(nowMs - offsetMs).toISOString();
 }
+
+function wrapPemBody(b64: string, width = 64): string {
+  const lines: string[] = [];
+  for (let i = 0; i < b64.length; i += width) {
+    lines.push(b64.slice(i, i + width));
+  }
+  return lines.join('\n');
+}
+
+function randStandardBase64(rng: Rng, length: number): string {
+  const alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += alpha[Math.floor(rng() * alpha.length)];
+  }
+  return out;
+}
+
+/**
+ * Generates a syntactically realistic synthetic OpenSSH v1 private key PEM block
+ * starting with the real `openssh-key-v1\0` magic prefix in Base64 (`b3BlbnNzaC1rZXktdjEAAAAA`).
+ */
+export function randomOpenSshPrivateKey(rng: Rng): string {
+  const body = 'b3BlbnNzaC1rZXktdjEAAAAA' + randStandardBase64(rng, 420) + '==';
+  return [
+    '-----BEGIN OPENSSH PRIVATE KEY-----',
+    wrapPemBody(body, 70),
+    '-----END OPENSSH PRIVATE KEY-----',
+    '',
+  ].join('\n');
+}
+
+/**
+ * Generates a syntactically realistic synthetic PKCS#8 TLS private key PEM block.
+ */
+export function randomTlsPrivateKey(rng: Rng): string {
+  const body = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC' + randStandardBase64(rng, 1520) + '=';
+  return [
+    '-----BEGIN PRIVATE KEY-----',
+    wrapPemBody(body, 64),
+    '-----END PRIVATE KEY-----',
+    '',
+  ].join('\n');
+}
+
+/**
+ * Generates a realistic Kubernetes kubeconfig YAML with cluster CA, service token JWT, and server endpoint.
+ */
+export function randomKubeconfig(
+  rng: Rng,
+  assets: SyntheticAssetBundle,
+  hop1: string,
+): string {
+  const orgSlug = assets.domain.split('.')[0]!;
+  const clusterName = `${orgSlug}-${assets.region}-eks`;
+  const fakeCa = 'LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCg' + randStandardBase64(rng, 220) + '==';
+  return [
+    'apiVersion: v1',
+    'kind: Config',
+    `current-context: ${clusterName}`,
+    'clusters:',
+    `  - name: ${clusterName}`,
+    '    cluster:',
+    `      certificate-authority-data: ${fakeCa}`,
+    `      server: https://k8s-${assets.region}.${assets.domain}:6443`,
+    'contexts:',
+    `  - name: ${clusterName}`,
+    '    context:',
+    `      cluster: ${clusterName}`,
+    `      namespace: ${orgSlug}-prod`,
+    `      user: ${orgSlug}-deployer`,
+    'users:',
+    `  - name: ${orgSlug}-deployer`,
+    '    user:',
+    `      token: ${assets.jwtToken}`,
+    `# Internal token refresh path: ${hop1}`,
+    '',
+  ].join('\n');
+}
+
+/**
+ * Generates a realistic Terraform v4 state file (terraform.tfstate) packed with
+ * synthetic RDS credentials, IAM access keys, and S3 bucket resources.
+ */
+export function randomTerraformState(
+  rng: Rng,
+  assets: SyntheticAssetBundle,
+  hop1: string,
+): string {
+  const orgSlug = assets.domain.split('.')[0]!;
+  const dbPass = randAlnum(rng, 28);
+  return JSON.stringify(
+    {
+      version: 4,
+      terraform_version: '1.9.8',
+      serial: randInt(rng, 12, 180),
+      lineage: `${randHex(rng, 8)}-${randHex(rng, 4)}-4${randHex(rng, 3)}-a${randHex(rng, 3)}-${randHex(rng, 12)}`,
+      outputs: {
+        internal_sync_endpoint: { value: hop1, type: 'string' },
+        primary_bucket: { value: `${orgSlug}-prod-artifacts-${assets.region}`, type: 'string' },
+      },
+      resources: [
+        {
+          mode: 'managed',
+          type: 'aws_db_instance',
+          name: 'primary',
+          provider: 'provider["registry.terraform.io/hashicorp/aws"]',
+          instances: [
+            {
+              schema_version: 2,
+              attributes: {
+                identifier: `${orgSlug}-prod-db`,
+                engine: assets.dbEngine,
+                username: `admin_${orgSlug}`,
+                password: dbPass,
+                endpoint: `rds-${assets.region}.${assets.domain}:5432`,
+                db_name: `${orgSlug}_core`,
+              },
+            },
+          ],
+        },
+        {
+          mode: 'managed',
+          type: 'aws_iam_access_key',
+          name: 'ci_deployer',
+          provider: 'provider["registry.terraform.io/hashicorp/aws"]',
+          instances: [
+            {
+              schema_version: 0,
+              attributes: {
+                id: assets.awsAccessKey,
+                secret: assets.awsSecretKey,
+                user: `${orgSlug}-ci-bot`,
+                status: 'Active',
+              },
+            },
+          ],
+        },
+      ],
+    },
+    null,
+    2,
+  );
+}
+
+/**
+ * Generates a realistic .git/config with an embedded synthetic GitHub deploy token.
+ */
+export function randomGitConfig(
+  rng: Rng,
+  assets: SyntheticAssetBundle,
+  hop1: string,
+): string {
+  const orgSlug = assets.domain.split('.')[0]!;
+  const gitToken = `ghp_${randAlnum(rng, 36)}`;
+  const repo = pick(rng, ['platform-core', 'billing-api', 'infra-ops', 'internal-portal', 'payments-svc']);
+  return [
+    '[core]',
+    '\trepositoryformatversion = 0',
+    '\tfilemode = true',
+    '\tbare = false',
+    '[remote "origin"]',
+    `\turl = https://oauth2:${gitToken}@github.com/${orgSlug}/${repo}.git`,
+    '\tfetch = +refs/heads/*:refs/remotes/origin/*',
+    '[branch "main"]',
+    '\tremote = origin',
+    '\tmerge = refs/heads/main',
+    '[user]',
+    `\temail = ${randomEmail(rng, assets.domain)}`,
+    '\tname = Release Automation',
+    `# Artifact mirror: ${hop1}`,
+    '',
+  ].join('\n');
+}
+
+/**
+ * Generates a realistic .npmrc with a synthetic registry auth token.
+ */
+export function randomNpmrc(
+  rng: Rng,
+  assets: SyntheticAssetBundle,
+  hop1: string,
+): string {
+  const orgSlug = assets.domain.split('.')[0]!;
+  const npmToken = `npm_${randAlnum(rng, 36)}`;
+  return [
+    `@${orgSlug}:registry=https://npm.${assets.domain}/`,
+    `//npm.${assets.domain}/:_authToken=${npmToken}`,
+    `//registry.npmjs.org/:_authToken=${npmToken}`,
+    `# Internal package index: ${hop1}`,
+    '',
+  ].join('\n');
+}
+
+/**
+ * Generates a realistic seed admin onboarding/recovery JSON payload with
+ * fake plaintext temporary passwords, 8-digit MFA recovery codes, and a decoy portal link.
+ */
+export function randomAdminRecoveryPayload(
+  rng: Rng,
+  assets: SyntheticAssetBundle,
+  portalPath: string,
+  hop1: string,
+  nowMs: number,
+): string {
+  const adminEmail = `admin@${assets.domain}`;
+  const backupEmail = randomEmail(rng, assets.domain);
+  const seedPassword = `TmpAdm!${randAlnum(rng, 10)}`;
+  const recoveryCodes = Array.from(
+    { length: 6 },
+    () => `rec-${String(randInt(rng, 1000, 9999))}-${String(randInt(rng, 1000, 9999))}`,
+  );
+  return JSON.stringify(
+    {
+      generated_at: recentIsoTimestamp(rng, nowMs),
+      portal_url: portalPath,
+      session_api: hop1,
+      seed_accounts: [
+        {
+          email: adminEmail,
+          role: 'super_admin',
+          temporary_password: seedPassword,
+          password_rotation_required: false,
+          mfa_recovery_codes: recoveryCodes,
+        },
+        {
+          email: backupEmail,
+          role: 'ops_admin',
+          api_key_id: assets.awsAccessKey,
+          bearer_token: assets.jwtToken,
+        },
+      ],
+    },
+    null,
+    2,
+  );
+}

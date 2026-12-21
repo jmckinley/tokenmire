@@ -37,8 +37,10 @@ Open the printed dashboard URL (`http://localhost:8787/_tarpit/dashboard?token=.
 1. **Per-Deployment Polymorphic Paths & 4 Hop Grammars**
    * Derives decoy paths and synthetic asset names from your private `TARPIT_SEED` (plus optional `TARPIT_ORG_HINT`), rotates every 24 hours, and refreshes on a cooldown after critical hits while keeping the previous window/epoch valid for overlap.
    * Follow-up breadcrumbs use 4 stateless URL shapes (REST IDs, signed query cursors, nested org slugs, underscore routes) verifiable at the edge without a database.
-2. **Syntactically Valid Synthetic Assets**
-   * Generates decodable Base64URL JSON JWTs (`alg`, `typ`, `sub`, `iss`, `exp`), Base32 `[A-Z2-7]` AWS `AKIA` keys, valid bcrypt hashes, real `.gz` gzip streams, monotonic pagination totals, and `405`/`400` responses for bad methods, with no bespoke `X-*` tarpit headers.
+2. **Syntactically Valid Content Traps (7 Categories)**
+   * **Crypto, SSH & Cloud Keys:** OpenSSH v1 PEM (`id_ed25519`), PKCS#8 TLS `.key`, Kubernetes `.kube/config`, Base32 `[A-Z2-7]` AWS `AKIA` keys, and decodable Base64URL JSON JWTs (`alg`, `typ`, `sub`, `iss`, `exp`).
+   * **Infra & CI/CD Secrets:** Terraform v4 `.tfstate` (RDS + IAM + S3), `.git/config` (`ghp_` tokens), `.npmrc` (`npm_` tokens), and `.env`/YAML/TOML/INI configs.
+   * **Accounts, Dumps & Recovery:** Seed admin passwords and 8-digit MFA recovery codes linked to live decoy login portals, SQL/CSV/JSONL dumps (with real `.gz` streams), bcrypt hashes, OpenAPI/GraphQL schemas, and `405`/`400` responses for bad methods—no bespoke `X-*` tarpit headers.
 3. **Optional AI Decoy Synthesis**
    * Off by default (`AI_PROVIDER=none`, \$0 API cost). Optionally connect `gemini` (`gemini-2.5-flash-lite`) or `openai` (OpenAI, Groq, OpenRouter, or local Ollama) with caching and a strict `AI_MAX_CALLS_PER_HOUR` cap.
 4. **Closed-Loop Canary Replay & Behavioral Signals**

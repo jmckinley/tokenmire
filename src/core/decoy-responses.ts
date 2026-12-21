@@ -2,12 +2,19 @@ import { createRng, pick, randAlnum, randHex, randInt } from './prng.ts';
 import { makeLabyrinthHopUrl } from './path-generator.ts';
 import {
   generateSyntheticAssets,
+  randomAdminRecoveryPayload,
   randomAwsAccessKey,
   randomBcryptHash,
   randomCorporateDomain,
   randomEmail,
+  randomGitConfig,
+  randomKubeconfig,
+  randomNpmrc,
+  randomOpenSshPrivateKey,
   randomRole,
   randomSqlTable,
+  randomTerraformState,
+  randomTlsPrivateKey,
   randomValidJwt,
   recentIsoTimestamp,
 } from './asset-generator.ts';
@@ -271,7 +278,7 @@ export function generateDecoyPayload(
   decoy: GeneratedDecoy,
   requestUrl: URL,
   method: string,
-  options?: { bodyText?: string; nowMs?: number; windowId?: number; epoch?: number },
+  options?: { bodyText?: string; nowMs?: number; windowId?: number; epoch?: number; adminPortalPath?: string },
 ): DecoyPayload {
   const nowMs = options?.nowMs ?? Date.now();
   const windowId = options?.windowId ?? 0;
@@ -299,7 +306,8 @@ export function generateDecoyPayload(
     (decoy.category === 'env_config' ||
       decoy.category === 'api_schema' ||
       decoy.category === 'backup_dump' ||
-      decoy.category === 'debug_telemetry') &&
+      decoy.category === 'debug_telemetry' ||
+      decoy.category === 'crypto_infra') &&
     upperMethod !== 'GET' &&
     upperMethod !== 'HEAD'
   ) {
@@ -522,6 +530,69 @@ export function generateDecoyPayload(
           2,
         ),
       };
+    }
+
+    case 'crypto_infra': {
+      switch (decoy.template) {
+        case 'ssh-private-key':
+          return {
+            status: 200,
+            contentType: 'text/plain; charset=utf-8',
+            cacheControl: 'private, max-age=60',
+            headers: {},
+            body: randomOpenSshPrivateKey(pageRng),
+          };
+        case 'tls-private-key':
+          return {
+            status: 200,
+            contentType: 'application/x-pem-file; charset=utf-8',
+            cacheControl: 'private, max-age=60',
+            headers: {},
+            body: randomTlsPrivateKey(pageRng),
+          };
+        case 'kubeconfig':
+          return {
+            status: 200,
+            contentType: 'application/yaml; charset=utf-8',
+            cacheControl: 'private, max-age=60',
+            headers: {},
+            body: randomKubeconfig(pageRng, assets, hop1),
+          };
+        case 'terraform-state':
+          return {
+            status: 200,
+            contentType: 'application/json; charset=utf-8',
+            cacheControl: 'private, max-age=60',
+            headers: {},
+            body: randomTerraformState(pageRng, assets, hop1),
+          };
+        case 'git-config':
+          return {
+            status: 200,
+            contentType: 'text/plain; charset=utf-8',
+            cacheControl: 'private, max-age=60',
+            headers: {},
+            body: randomGitConfig(pageRng, assets, hop1),
+          };
+        case 'npmrc-token':
+          return {
+            status: 200,
+            contentType: 'text/plain; charset=utf-8',
+            cacheControl: 'private, max-age=60',
+            headers: {},
+            body: randomNpmrc(pageRng, assets, hop1),
+          };
+        default: {
+          const portalPath = options?.adminPortalPath ?? hop2;
+          return {
+            status: 200,
+            contentType: 'application/json; charset=utf-8',
+            cacheControl: 'private, max-age=60',
+            headers: {},
+            body: randomAdminRecoveryPayload(pageRng, assets, portalPath, hop1, nowMs),
+          };
+        }
+      }
     }
 
     case 'labyrinth_hop': {

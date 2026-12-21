@@ -5,6 +5,7 @@ export type DecoyCategory =
   | 'backup_dump'
   | 'debug_telemetry'
   | 'graphql_internal'
+  | 'crypto_infra'
   | 'labyrinth_hop';
 
 export type TrustedProxyMode = 'none' | 'cloudflare' | 'xff';
@@ -12,7 +13,16 @@ export type AlertFormat = 'auto' | 'slack' | 'discord' | 'pagerduty' | 'generic'
 export type AlertSeverity = 'medium' | 'high' | 'critical';
 export type AiProvider = 'none' | 'gemini' | 'openai';
 export type SiemFormat = 'ndjson' | 'cef' | 'ecs' | 'ocsf';
-export type CanaryType = 'aws_access_key' | 'jwt_token' | 'jwt_jti' | 'api_secret' | 'session_cookie';
+export type CanaryType =
+  | 'aws_access_key'
+  | 'jwt_token'
+  | 'jwt_jti'
+  | 'api_secret'
+  | 'session_cookie'
+  | 'git_token'
+  | 'npm_token'
+  | 'seed_password'
+  | 'recovery_code';
 
 export interface CanaryArtifact {
   type: CanaryType;
