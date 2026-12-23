@@ -59,6 +59,8 @@ export interface TarpitConfig {
   dripChunks: number;
   /** Max concurrent open tarpit streams allowed per client IP (prevents socket exhaustion). */
   maxConcurrentPerIp: number;
+  /** Max concurrent open tarpit streams allowed globally across all IPs (prevents distributed FD exhaustion). */
+  maxGlobalConcurrentStreams: number;
   /** Serve a subtle dynamic robots.txt advertising a small subset of plausible directory/portal paths. */
   enableRobotsLure: boolean;
   /** Optional webhook URL (Slack, Discord, PagerDuty, or generic SIEM JSON) for zero-FP alerts. */
@@ -71,6 +73,8 @@ export interface TarpitConfig {
   alertCooldownSec: number;
   /** How to extract client IP ('cloudflare' trusts CF-Connecting-IP, 'xff' trusts X-Forwarded-For, 'none' uses socket/unknown). */
   trustedProxy: TrustedProxyMode;
+  /** Number of trusted reverse-proxy hops when trustedProxy='xff' (extracts Nth IP from the right; default 1). */
+  trustedProxyHops: number;
   /** Optional headers to mirror from your real origin so decoy responses blend seamlessly. */
   mirrorHeaders?: Record<string, string>;
   /** Optional upstream origin to proxy legitimate non-decoy requests to. */
@@ -97,7 +101,7 @@ export interface TarpitConfig {
   siemPushUrl?: string;
   /** Optional auth header value or bearer token for push SIEM endpoint (e.g. "Splunk <hec-token>" or "<bearer>"). */
   siemPushToken?: string;
-  /** Format for push SIEM forwarding ('ndjson' | 'cef' | 'ecs'). */
+  /** Format for push SIEM forwarding ('ndjson' | 'cef' | 'ecs' | 'ocsf'). */
   siemPushFormat: SiemFormat;
 }
 
@@ -112,6 +116,7 @@ export interface GeneratedDecoy {
 export interface DecoyCatalog {
   effectiveSeed: string;
   windowId: number;
+  epoch: number;
   decoys: GeneratedDecoy[];
   byPath: Map<string, GeneratedDecoy>;
   robotsPaths: string[];
@@ -173,12 +178,14 @@ export const DEFAULT_CONFIG: TarpitConfig = {
   dripDelayMs: 180,
   dripChunks: 5,
   maxConcurrentPerIp: 4,
+  maxGlobalConcurrentStreams: 500,
   enableRobotsLure: true,
   alertWebhookUrl: undefined,
   alertFormat: 'auto',
   pagerDutyRoutingKey: undefined,
   alertCooldownSec: 60,
   trustedProxy: 'none',
+  trustedProxyHops: 1,
   mirrorHeaders: undefined,
   upstreamOrigin: undefined,
   aiProvider: 'none',

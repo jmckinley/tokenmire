@@ -6,11 +6,14 @@ import type { TarpitConfig, TarpitEvent } from '../core/types.ts';
 
 const MAX_CAPTURED_BODY_BYTES = 4096;
 
+const SAFE_HOST_RE = /^(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::\d{1,5})?$/;
+
 function safeParseNodeUrl(req: http.IncomingMessage): URL {
   const rawPath = '/' + (req.url ?? '/').replace(/^\/+/, '');
-  const rawHost = req.headers.host ?? 'localhost';
+  const rawHost = (req.headers.host ?? '').trim();
+  const safeHost = SAFE_HOST_RE.test(rawHost) ? rawHost : 'localhost';
   try {
-    return new URL(rawPath, `http://${rawHost}`);
+    return new URL(rawPath, `http://${safeHost}`);
   } catch {
     return new URL(rawPath, 'http://localhost');
   }
@@ -57,10 +60,20 @@ async function nodeReqToWebRequest(
 }
 
 async function sendWebResponse(res: http.ServerResponse, webRes: Response): Promise<void> {
+  if (res.destroyed || res.writableEnded) {
+    void webRes.body?.cancel();
+    return;
+  }
+
   res.statusCode = webRes.status;
+  const setCookies = typeof webRes.headers.getSetCookie === 'function' ? webRes.headers.getSetCookie() : [];
   webRes.headers.forEach((value, key) => {
+    if (key.toLowerCase() === 'set-cookie' && setCookies.length > 0) return;
     res.setHeader(key, value);
   });
+  if (setCookies.length > 0) {
+    res.setHeader('set-cookie', setCookies);
+  }
 
   if (!webRes.body) {
     res.end();
@@ -123,8 +136,11 @@ export function createTarpitMiddleware(
     }
 
     const ac = new AbortController();
-    const onReqClose = () => ac.abort();
-    req.once('close', onReqClose);
+    // Use res 'close' (not req 'close', which fires as soon as POST body finishes reading in Node 16+)
+    const onResClose = () => {
+      if (!res.writableFinished) ac.abort();
+    };
+    res.once('close', onResClose);
 
     try {
       const webReq = await nodeReqToWebRequest(req, url, ac.signal);
@@ -146,7 +162,7 @@ export function createTarpitMiddleware(
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
       res.end('Not Found');
     } finally {
-      req.off('close', onReqClose);
+      res.off('close', onResClose);
     }
   };
 }
@@ -156,7 +172,7 @@ export function createTarpitServer(
   options?: { onEvent?: (event: TarpitEvent) => void; fetchFn?: typeof fetch },
 ): http.Server {
   const middleware = createTarpitMiddleware(config, options);
-  return http.createServer((req, res) => {
+  const server = http.createServer((req, res) => {
     void middleware(req, res).catch((err) => {
       if (!res.headersSent) {
         res.statusCode = 500;
@@ -167,4 +183,8 @@ export function createTarpitServer(
       console.error('[tokenmire] error:', err);
     });
   });
+  server.headersTimeout = 15_000;
+  server.requestTimeout = 30_000;
+  server.keepAliveTimeout = 10_000;
+  return server;
 }

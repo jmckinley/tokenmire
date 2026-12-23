@@ -58,9 +58,11 @@ export interface SyntheticAssetBundle {
 }
 
 export function randomCorporateDomain(rng: Rng, orgHint?: string): string {
-  const base = orgHint
-    ? orgHint.toLowerCase().replace(/[^a-z0-9-]/g, '')
-    : `${pick(rng, ['north', 'apex', 'verve', 'strato', 'kestrel', 'meridian', 'cinder', 'vantage', 'lattice', 'helios'])}${pick(rng, ['ops', 'labs', 'sys', 'hq', 'pay', 'data', 'grid', 'core'])}`;
+  const cleanedHint = orgHint ? orgHint.toLowerCase().replace(/[^a-z0-9-]/g, '').replace(/^-+|-+$/g, '') : '';
+  const base =
+    cleanedHint.length > 0
+      ? cleanedHint
+      : `${pick(rng, ['north', 'apex', 'verve', 'strato', 'kestrel', 'meridian', 'cinder', 'vantage', 'lattice', 'helios'])}${pick(rng, ['ops', 'labs', 'sys', 'hq', 'pay', 'data', 'grid', 'core'])}`;
   return `${base}.${pick(rng, REALISTIC_TLDS)}`;
 }
 
@@ -119,7 +121,7 @@ export function randomValidJwt(rng: Rng, domain: string, nowMs = Date.now()): st
     jti: randHex(rng, 16),
   });
 
-  const sigLen = alg === 'HS256' ? 43 : 64;
+  const sigLen = alg === 'HS256' ? 43 : alg === 'ES256' ? 86 : 342;
   return `${encodeBase64Url(headerJson)}.${encodeBase64Url(payloadJson)}.${randBase64Url(rng, sigLen)}`;
 }
 
@@ -163,7 +165,7 @@ export function generateSyntheticAssets(
   return {
     domain,
     awsAccessKey: randomAwsAccessKey(rng),
-    awsSecretKey: randBase64Url(rng, 40),
+    awsSecretKey: randStandardBase64(rng, 40),
     dbEngine,
     dbDsn,
     redisUrl,
@@ -201,7 +203,8 @@ function randStandardBase64(rng: Rng, length: number): string {
  * starting with the real `openssh-key-v1\0` magic prefix in Base64 (`b3BlbnNzaC1rZXktdjEAAAAA`).
  */
 export function randomOpenSshPrivateKey(rng: Rng): string {
-  const body = 'b3BlbnNzaC1rZXktdjEAAAAA' + randStandardBase64(rng, 420) + '==';
+  // 24 + 418 + 2 = 444 chars (valid Base64 multiple of 4)
+  const body = 'b3BlbnNzaC1rZXktdjEAAAAA' + randStandardBase64(rng, 418) + '==';
   return [
     '-----BEGIN OPENSSH PRIVATE KEY-----',
     wrapPemBody(body, 70),

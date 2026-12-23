@@ -27,16 +27,29 @@ export class CanaryRegistry {
   }
 
   /**
-   * Scans an incoming request's headers, query string, and bounded body
-   * for any previously issued canary token or decoded JWT jti.
+   * Scans an incoming request's bounded headers, query string, and bounded body
+   * for any previously issued canary token or decoded JWT jti using O(1) lookups.
    */
   detectReplay(request: Request, url: URL, bodyText: string): CanaryArtifact[] {
     if (this.byValue.size === 0) return [];
 
-    const auth = request.headers.get('authorization') ?? '';
-    const cookie = request.headers.get('cookie') ?? '';
-    const xApiKey = request.headers.get('x-api-key') ?? '';
-    const haystackParts = [auth, cookie, xApiKey, url.search, bodyText];
+    const cap = (s: string | null | undefined, max = 4096) => (s ? s.slice(0, max) : '');
+    const auth = cap(request.headers.get('authorization'));
+    const cookie = cap(request.headers.get('cookie'));
+    const xApiKey = cap(request.headers.get('x-api-key'));
+    const xAuthToken = cap(request.headers.get('x-auth-token'));
+    const xVaultToken = cap(request.headers.get('x-vault-token'));
+    const xApiToken = cap(request.headers.get('x-api-token'));
+    const haystackParts = [
+      auth,
+      cookie,
+      xApiKey,
+      xAuthToken,
+      xVaultToken,
+      xApiToken,
+      cap(url.search),
+      cap(bodyText),
+    ];
 
     // If Authorization carries a Bearer JWT, also base64url-decode its payload to check jti
     const bearerMatch = auth.match(/^Bearer\s+([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+$/i);
@@ -44,7 +57,7 @@ export class CanaryRegistry {
       try {
         const b64 = bearerMatch[2]!.replace(/-/g, '+').replace(/_/g, '/');
         const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
-        haystackParts.push(atob(padded));
+        haystackParts.push(cap(atob(padded), 4096));
       } catch {
         // ignore malformed base64
       }
@@ -53,10 +66,29 @@ export class CanaryRegistry {
     const haystack = haystackParts.join('\n');
     if (haystack.trim().length === 0) return [];
 
+    // Extract candidate token shapes and do O(1) Map lookups instead of O(N*M) full scan
+    const candidatePatterns = [
+      /\bAKIA[A-Z2-7]{16}\b/g,
+      /\b(?:sk_live_|ghs_|hvs\.|sk-proj-|xoxb-|SG\.)[A-Za-z0-9._-]{16,}\b/g,
+      /\bghp_[A-Za-z0-9]{24,}\b/g,
+      /\bnpm_[A-Za-z0-9]{24,}\b/g,
+      /\bTmpAdm![A-Za-z0-9]{8,}\b/g,
+      /\brec-\d{4}-\d{4}\b/g,
+      /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}\b/g,
+      /\b[0-9a-f]{16,64}\b/gi,
+    ];
+
     const hits: CanaryArtifact[] = [];
-    for (const [val, artifact] of this.byValue.entries()) {
-      if (haystack.includes(val)) {
-        hits.push(artifact);
+    const seen = new Set<string>();
+    for (const pat of candidatePatterns) {
+      for (const m of haystack.matchAll(pat)) {
+        const token = m[0]!;
+        if (seen.has(token)) continue;
+        const artifact = this.byValue.get(token);
+        if (artifact) {
+          seen.add(token);
+          hits.push(artifact);
+        }
       }
     }
     return hits;
@@ -148,7 +180,13 @@ export function extractClientFingerprint(
   const asOrg = cf?.asOrganization || (trustHeaders ? request.headers.get('x-client-as-org')?.trim() : undefined) || undefined;
   const country = cf?.country || (trustHeaders ? request.headers.get('cf-ipcountry')?.trim() : undefined) || undefined;
 
-  return { ja4, ja3, asn, asOrg, country };
+  const out: ClientFingerprint = {};
+  if (ja4) out.ja4 = ja4;
+  if (ja3) out.ja3 = ja3;
+  if (asn !== undefined) out.asn = asn;
+  if (asOrg) out.asOrg = asOrg;
+  if (country) out.country = country;
+  return out;
 }
 
 export function computeAiAgentScore(params: {
@@ -189,8 +227,8 @@ export function extractCanariesFromPayload(
     add('aws_access_key', m[1]!);
   }
 
-  // Provider API secrets (Stripe, GitHub ghs_, Vault, OpenAI, Slack)
-  for (const m of body.matchAll(/\b((?:sk_live_|ghs_|hvs\.|sk-proj-|xoxb-)[A-Za-z0-9._-]{16,})\b/g)) {
+  // Provider API secrets (Stripe, GitHub ghs_, Vault, OpenAI, Slack, SendGrid)
+  for (const m of body.matchAll(/\b((?:sk_live_|ghs_|hvs\.|sk-proj-|xoxb-|SG\.)[A-Za-z0-9._-]{16,})\b/g)) {
     add('api_secret', m[1]!);
   }
 

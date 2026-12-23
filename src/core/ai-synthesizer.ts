@@ -1,6 +1,6 @@
-import type { DecoyCategory, TarpitConfig } from './types.ts';
+import type { AiProvider, DecoyCategory, TarpitConfig } from './types.ts';
 
-export type AiProvider = 'none' | 'gemini' | 'openai';
+export type { AiProvider };
 
 export interface AiSynthesisRequest {
   category: DecoyCategory;
@@ -13,7 +13,7 @@ export interface AiSynthesisRequest {
   businessContext?: string;
   attackerSnippet?: string;
   requiredHops: string[];
-  fallbackBody: string;
+  fallbackBody?: string;
 }
 
 /**
@@ -24,6 +24,7 @@ export interface AiSynthesisRequest {
  */
 export class AiDecoySynthesizer {
   private readonly cache = new Map<string, string>();
+  private readonly inFlight = new Map<string, Promise<string | null>>();
   private readonly maxCacheEntries = 128;
   private readonly fetchFn: typeof fetch;
   private windowHour = 0;
@@ -34,12 +35,15 @@ export class AiDecoySynthesizer {
   }
 
   private checkAndConsumeBudget(config: TarpitConfig, nowMs: number): boolean {
+    if (config.aiMaxCallsPerHour <= 0) {
+      return false;
+    }
     const currentHour = Math.floor(nowMs / 3_600_000);
     if (currentHour !== this.windowHour) {
       this.windowHour = currentHour;
       this.callsThisHour = 0;
     }
-    if (this.callsThisHour >= Math.max(1, config.aiMaxCallsPerHour)) {
+    if (this.callsThisHour >= config.aiMaxCallsPerHour) {
       return false;
     }
     this.callsThisHour += 1;
@@ -58,12 +62,35 @@ export class AiDecoySynthesizer {
     // Cache keyed by (seed, windowId, epoch, category, path, method, depth) — omits attackerSnippet to prevent cache-busting DoS
     const cacheKey = `${config.seed}|w${req.windowId ?? 0}|e${req.epoch ?? 0}|${req.category}|${req.path}|${req.method}|d${req.depth ?? 1}`;
     const cached = this.cache.get(cacheKey);
-    if (cached) return cached;
+    if (cached) {
+      // True LRU refresh
+      this.cache.delete(cacheKey);
+      this.cache.set(cacheKey, cached);
+      return cached;
+    }
+
+    // Coalesce concurrent in-flight requests for the same cacheKey (prevents thundering herd)
+    const pending = this.inFlight.get(cacheKey);
+    if (pending) return pending;
 
     if (!this.checkAndConsumeBudget(config, nowMs)) {
       return null;
     }
 
+    const work = this.executeSynthesis(config, req, cacheKey);
+    this.inFlight.set(cacheKey, work);
+    try {
+      return await work;
+    } finally {
+      this.inFlight.delete(cacheKey);
+    }
+  }
+
+  private async executeSynthesis(
+    config: TarpitConfig,
+    req: AiSynthesisRequest,
+    cacheKey: string,
+  ): Promise<string | null> {
     const systemPrompt = [
       'You generate realistic, completely synthetic, inert decoy HTTP response bodies for a passive cybersecurity tarpit.',
       'Rules:',
@@ -106,6 +133,15 @@ export class AiDecoySynthesizer {
       }
 
       const cleaned = stripMarkdownFences(generated.trim());
+      // Validate JSON responses before caching/serving so malformed LLM output falls back cleanly
+      if (req.contentType.toLowerCase().includes('json')) {
+        try {
+          JSON.parse(cleaned);
+        } catch {
+          return null;
+        }
+      }
+
       if (this.cache.size >= this.maxCacheEntries) {
         const oldest = this.cache.keys().next().value;
         if (oldest) this.cache.delete(oldest);

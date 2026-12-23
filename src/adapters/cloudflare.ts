@@ -1,10 +1,22 @@
 import { configFromEnv } from '../core/config.ts';
+import { hashString } from '../core/prng.ts';
 import { TarpitEngine } from '../core/tarpit-engine.ts';
 import type { TarpitConfig } from '../core/types.ts';
 
 interface ExecutionContext {
   waitUntil(promise: Promise<unknown>): void;
 }
+
+const HOP_BY_HOP_HEADERS = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailers',
+  'transfer-encoding',
+  'upgrade',
+]);
 
 // Hoist engine across warm isolate invocations so session tracking, epoch & cooldowns persist
 let cachedKey = '';
@@ -13,7 +25,9 @@ let cachedConfig: TarpitConfig | null = null;
 
 function computeEnvKey(env: Record<string, string | undefined>): string {
   const keys = Object.keys(env).sort();
-  return keys.map((k) => `${k}=${env[k] ?? ''}`).join('&');
+  const serialized = keys.map((k) => `${k}=${typeof env[k] === 'string' ? env[k] : ''}`).join('&');
+  // Hash so raw secrets (TARPIT_SEED, DASHBOARD_TOKEN, AI_API_KEY) are not retained in a concatenated cache key
+  return `${hashString(serialized, 0x811c9dc5).toString(16)}:${hashString(serialized, 0x9e3779b9).toString(16)}:${serialized.length}`;
 }
 
 function getEngine(env: Record<string, string | undefined>): { engine: TarpitEngine; config: TarpitConfig } {
@@ -23,8 +37,8 @@ function getEngine(env: Record<string, string | undefined>): { engine: TarpitEng
   }
 
   const config = configFromEnv({
-    TRUSTED_PROXY: 'cloudflare',
     ...env,
+    TRUSTED_PROXY: env.TRUSTED_PROXY?.trim() || 'cloudflare',
   });
 
   cachedKey = key;
@@ -53,8 +67,9 @@ export function buildSafeUpstreamUrl(incoming: URL, upstreamOrigin: string): URL
   }
 
   // Collapse leading multiple slashes so `//evil.com/path` cannot hijack the origin
+  const basePath = base.pathname.replace(/\/+$/, '');
   const safePath = '/' + incoming.pathname.replace(/^\/+/, '');
-  const resolved = new URL(safePath + incoming.search, base.origin);
+  const resolved = new URL(`${basePath}${safePath}${incoming.search}`, base.origin);
   if (resolved.origin !== base.origin) {
     return null;
   }
@@ -85,11 +100,15 @@ export default {
         return new Response('Bad Request', { status: 400 });
       }
       const proxyHeaders = new Headers(request.headers);
+      for (const h of HOP_BY_HOP_HEADERS) {
+        proxyHeaders.delete(h);
+      }
       proxyHeaders.set('Host', upstream.host);
       return fetchFn(
         new Request(upstream.toString(), {
           method: request.method,
           headers: proxyHeaders,
+          redirect: 'manual',
           body: request.method !== 'GET' && request.method !== 'HEAD' ? request.body : undefined,
         }),
       );

@@ -5,7 +5,6 @@ import {
   randomAdminRecoveryPayload,
   randomAwsAccessKey,
   randomBcryptHash,
-  randomCorporateDomain,
   randomEmail,
   randomGitConfig,
   randomKubeconfig,
@@ -384,7 +383,10 @@ export function generateDecoyPayload(
         status: 200,
         contentType: 'text/html; charset=utf-8',
         cacheControl: 'private, no-cache',
-        headers: {},
+        headers: {
+          'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'",
+          'X-Content-Type-Options': 'nosniff',
+        },
         body: `<!doctype html>
 <html lang="en">
 <head>
@@ -401,7 +403,7 @@ export function generateDecoyPayload(
   </style>
 </head>
 <body>
-  <main class="${cssClass}" data-api-base="${hop1}">
+  <main class="${cssClass}" data-api-base="${hop1.replace(/&/g, '&amp;')}">
     <h1>${brand} ${formTitle}</h1>
     <form method="POST" action="${decoy.path}">
       <label>Work Email<input name="${userField}" type="email" required autocomplete="username" /></label>
@@ -416,11 +418,58 @@ export function generateDecoyPayload(
     }
 
     case 'api_schema': {
+      const apiVer = `${randInt(chainRng, 1, 3)}.${randInt(chainRng, 2, 18)}.0`;
+      if (decoy.path.toLowerCase().endsWith('.yaml')) {
+        return {
+          status: 200,
+          contentType: 'application/yaml; charset=utf-8',
+          cacheControl: 'public, max-age=300',
+          headers: {},
+          body: [
+            `openapi: "3.0.3"`,
+            `info:`,
+            `  title: "${brand} Service API"`,
+            `  version: "${apiVer}"`,
+            `servers:`,
+            `  - url: "https://api.${domain}"`,
+            `paths:`,
+            `  "${hop1}":`,
+            `    get:`,
+            `      summary: "List paginated account records"`,
+            `      parameters:`,
+            `        - name: cursor`,
+            `          in: query`,
+            `          schema:`,
+            `            type: string`,
+            `        - name: page`,
+            `          in: query`,
+            `          schema:`,
+            `            type: integer`,
+            `            default: 1`,
+            `      responses:`,
+            `        "200":`,
+            `          description: OK`,
+            `  "${hop2}":`,
+            `    get:`,
+            `      summary: "Fetch active service sessions"`,
+            `      responses:`,
+            `        "200":`,
+            `          description: OK`,
+            `  "${hop3}":`,
+            `    get:`,
+            `      summary: "Retrieve recent audit log batch"`,
+            `      responses:`,
+            `        "200":`,
+            `          description: OK`,
+            '',
+          ].join('\n'),
+        };
+      }
       const schema = {
         openapi: '3.0.3',
         info: {
           title: `${brand} Service API`,
-          version: `${randInt(chainRng, 1, 3)}.${randInt(chainRng, 2, 18)}.0`,
+          version: apiVer,
         },
         servers: [{ url: `https://api.${domain}` }],
         paths: {
@@ -519,8 +568,35 @@ export function generateDecoyPayload(
               __schema: {
                 queryType: { name: 'Query' },
                 types: [
-                  { name: 'Account', fields: ['id', 'email', 'role', 'createdAt', 'apiKeyId'] },
-                  { name: 'AuditEntry', fields: ['id', 'actor', 'action', 'timestamp'] },
+                  {
+                    kind: 'OBJECT',
+                    name: 'Query',
+                    fields: [
+                      { name: 'accounts', args: [], type: { kind: 'LIST', name: null, ofType: { kind: 'OBJECT', name: 'Account' } } },
+                      { name: 'auditEntries', args: [], type: { kind: 'LIST', name: null, ofType: { kind: 'OBJECT', name: 'AuditEntry' } } },
+                    ],
+                  },
+                  {
+                    kind: 'OBJECT',
+                    name: 'Account',
+                    fields: [
+                      { name: 'id', args: [], type: { kind: 'SCALAR', name: 'ID' } },
+                      { name: 'email', args: [], type: { kind: 'SCALAR', name: 'String' } },
+                      { name: 'role', args: [], type: { kind: 'SCALAR', name: 'String' } },
+                      { name: 'createdAt', args: [], type: { kind: 'SCALAR', name: 'String' } },
+                      { name: 'apiKeyId', args: [], type: { kind: 'SCALAR', name: 'String' } },
+                    ],
+                  },
+                  {
+                    kind: 'OBJECT',
+                    name: 'AuditEntry',
+                    fields: [
+                      { name: 'id', args: [], type: { kind: 'SCALAR', name: 'ID' } },
+                      { name: 'actor', args: [], type: { kind: 'SCALAR', name: 'String' } },
+                      { name: 'action', args: [], type: { kind: 'SCALAR', name: 'String' } },
+                      { name: 'timestamp', args: [], type: { kind: 'SCALAR', name: 'String' } },
+                    ],
+                  },
                 ],
               },
               links: { restExport: hop1, auditFeed: hop2 },
@@ -596,24 +672,30 @@ export function generateDecoyPayload(
     }
 
     case 'labyrinth_hop': {
-      // Constant total_count seeded from chain root (monotonic pagination!)
-      const totalCount = randInt(chainRng, 1800, 8400);
-      const pageSize = randInt(chainRng, 12, 20);
-      const nextHop = makeLabyrinthHopUrl(config, `${decoy.path}:${depth}`, depth + 1);
-      const relatedHop = makeLabyrinthHopUrl(config, `${decoy.path}:rel:${depth}`, depth + 1);
+      // Keep pagination metadata consistent across a chain using optional ?chain= token (or current path)
+      const chainId = requestUrl.searchParams.get('chain') || randHex(chainRng, 8);
+      const stableChainRng = createRng(`labyrinth-chain:${config.seed}:w${windowId}:e${epoch}:${chainId}`);
+      const totalCount = randInt(stableChainRng, 1800, 8400);
+      const pageSize = randInt(stableChainRng, 12, 20);
+      const idPrefix = pick(stableChainRng, ['acc', 'usr', 'ent', 'rec']);
+      const auditIdx = randInt(pageRng, 0, pageSize - 1);
+      const nextHop = makeLabyrinthHopUrl(config, `${chainId}:${depth}`, depth + 1);
+      const relatedHop = makeLabyrinthHopUrl(config, `${chainId}:rel:${depth}`, depth + 1);
 
       const records = Array.from({ length: pageSize }, (_, i) => ({
-        id: `${pick(chainRng, ['acc', 'usr', 'ent', 'rec'])}_${randHex(pageRng, 10)}`,
+        id: `${idPrefix}_${randHex(pageRng, 10)}`,
         email: randomEmail(pageRng, domain),
         role: randomRole(pageRng),
         key_id: randomAwsAccessKey(pageRng),
         last_active: recentIsoTimestamp(pageRng, nowMs),
-        ...(i === randInt(pageRng, 0, pageSize - 1) ? { audit_url: relatedHop } : {}),
+        ...(i === auditIdx ? { audit_url: relatedHop } : {}),
       }));
 
-      // Keep pagination realistic & consistent across pages
+      // Keep pagination realistic & monotonic across pages
       const hasMore = depth * pageSize < totalCount;
-      const nextUrl = nextHop.includes('?') ? nextHop : `${nextHop}?page=${depth + 1}`;
+      const nextUrl = nextHop.includes('?')
+        ? `${nextHop}&chain=${chainId}`
+        : `${nextHop}?page=${depth + 1}&chain=${chainId}`;
 
       return {
         status: 200,

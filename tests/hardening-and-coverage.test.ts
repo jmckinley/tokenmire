@@ -149,21 +149,21 @@ describe('Security Regression Tests (SSRF, IP/JA4 Injection, Concurrency Race, O
   it('prevents TTFB concurrency race, applies +15 aiAgentScore on hit 3, and keeps 100% of OpenAPI hops live', async () => {
     // 1. Concurrency race under non-zero TTFB
     const raceEngine = new TarpitEngine(
-      makeConfig({ seed: 'ttfb-race-seed', baseTtfbMs: 45, dripDelayMs: 0, maxConcurrentPerIp: 1 }),
+      makeConfig({ seed: 'ttfb-race-seed', baseTtfbMs: 90, dripDelayMs: 0, maxConcurrentPerIp: 1 }),
     );
     const d0 = raceEngine.getCatalog().decoys[0]!;
     const pSlow = raceEngine.handle(new Request(`https://example.test${d0.path}`), { remoteAddress: '10.9.9.1' });
-    const tFastStart = Date.now();
     const rFast = await raceEngine.handle(new Request(`https://example.test${d0.path}`), { remoteAddress: '10.9.9.1' });
-    const fastElapsed = Date.now() - tFastStart;
-    await (await pSlow).response!.text();
+    const rSlow = await pSlow;
+    await rSlow.response!.text();
     await rFast.response!.text();
-    assert.ok(fastElapsed < 30, `Second concurrent request during TTFB must bypass throttle, took ${fastElapsed}ms`);
+    assert.ok(rSlow.event!.estimatedDripMs > 0, 'First request must reserve slot and apply TTFB throttle');
+    assert.equal(rFast.event!.estimatedDripMs, 0, 'Second concurrent request during TTFB must bypass throttle');
 
     // 2. aiAgentScore +15 on 3rd non-burst hit
     const scoreEngine = new TarpitEngine(makeConfig({ seed: 'score-progression-seed', epochRefreshCooldownMin: 0 }));
-    const envDecoy = scoreEngine.getCatalog().decoys.find((d) => d.category === 'env_config')!;
     const t0 = Date.UTC(2026, 11, 21, 14, 0, 0);
+    const envDecoy = scoreEngine.getCatalog(t0).decoys.find((d) => d.category === 'env_config')!;
     const h1 = await scoreEngine.handle(new Request(`https://example.test${envDecoy.path}`), { remoteAddress: '10.2.2.2', nowMs: t0 });
     const h2 = await scoreEngine.handle(new Request(`https://example.test${envDecoy.path}`), { remoteAddress: '10.2.2.2', nowMs: t0 + 10_000 });
     const h3 = await scoreEngine.handle(new Request(`https://example.test${envDecoy.path}`), { remoteAddress: '10.2.2.2', nowMs: t0 + 20_000 });
@@ -171,13 +171,17 @@ describe('Security Regression Tests (SSRF, IP/JA4 Injection, Concurrency Race, O
     assert.equal(h2.event!.aiAgentScore, 15);
     assert.equal(h3.event!.aiAgentScore, 30, '3rd session hit must add +15 to aiAgentScore');
 
-    // 3. Every OpenAPI decoy path must resolve to a live 200 OK labyrinth hop (zero 404s)
-    const apiDecoys = scoreEngine.getCatalog().decoys.filter((d) => d.category === 'api_schema');
+    // 3. Every OpenAPI decoy path (both .json and .yaml) must resolve to a live 200 OK labyrinth hop (zero 404s)
+    const apiDecoys = scoreEngine.getCatalog(t0).decoys.filter((d) => d.category === 'api_schema');
     for (const apiDecoy of apiDecoys) {
-      const specRes = await scoreEngine.handle(new Request(`https://example.test${apiDecoy.path}`));
-      const spec = (await specRes.response!.json()) as { paths: Record<string, unknown> };
-      for (const hopPath of Object.keys(spec.paths)) {
-        const hopRes = await scoreEngine.handle(new Request(`https://example.test${hopPath}`));
+      const specRes = await scoreEngine.handle(new Request(`https://example.test${apiDecoy.path}`), { nowMs: t0 });
+      const specText = await specRes.response!.text();
+      const hopPaths = apiDecoy.path.endsWith('.yaml')
+        ? [...specText.matchAll(/^\s+"(\/[^"]+)":$/gm)].map((m) => m[1]!)
+        : Object.keys((JSON.parse(specText) as { paths: Record<string, unknown> }).paths);
+      assert.ok(hopPaths.length >= 3);
+      for (const hopPath of hopPaths) {
+        const hopRes = await scoreEngine.handle(new Request(`https://example.test${hopPath}`), { nowMs: t0 });
         assert.equal(hopRes.matched, true, `OpenAPI hop ${hopPath} must be live`);
         assert.equal(hopRes.response!.status, 200);
       }

@@ -26,7 +26,12 @@
     "dev": "node src/server.ts",
     "cli": "node src/cli.ts",
     "test": "node --test tests/*.test.ts",
+    "test:unit": "node --test tests/tarpit.test.ts tests/hardening-and-coverage.test.ts tests/audit-improvements.test.ts",
+    "test:fuzz": "node --test tests/fuzz-and-property.test.ts",
+    "test:stress": "node --test tests/stress-and-soak.test.ts",
+    "test:standards": "node --test tests/standards-conformance.test.ts",
     "test:coverage": "node --test --experimental-test-coverage --test-coverage-lines=90 --test-coverage-functions=90 tests/*.test.ts",
+    "verify": "node scripts/verify-all.ts",
     "typecheck": "npx -y -p typescript tsc --noEmit",
     "cf:dev": "npx wrangler dev",
     "cf:deploy": "npx wrangler deploy"

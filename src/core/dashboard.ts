@@ -47,7 +47,13 @@ function isAuthorized(request: Request, url: URL, expectedToken: string | undefi
   return false;
 }
 
-function renderDashboardHtml(prefix: string, tokenQuery: string): string {
+function generateNonce(): string {
+  const buf = new Uint8Array(16);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function renderDashboardHtml(prefix: string, tokenQuery: string, nonce: string): string {
   const safePrefix = escapeHtmlAttr(prefix);
   const qs = tokenQuery ? `?token=${encodeURIComponent(tokenQuery)}` : '';
   const statsJson = JSON.stringify(`${prefix}/api/stats${qs}`).replace(/</g, '\\u003c');
@@ -133,7 +139,7 @@ function renderDashboardHtml(prefix: string, tokenQuery: string): string {
       </table>
     </div>
   </div>
-  <script>
+  <script nonce="${nonce}">
     const statsUrl = ${statsJson};
     function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
     async function refresh() {
@@ -193,8 +199,8 @@ export function handleAdminAndSiemRequest(
   url: URL,
   config: TarpitConfig,
   telemetry: TelemetryStore,
-  sessions: readonly AttackerSessionSummary[],
-  canaries: readonly CanaryArtifact[] = [],
+  sessionsOrGetter: readonly AttackerSessionSummary[] | (() => readonly AttackerSessionSummary[]),
+  canariesOrGetter: readonly CanaryArtifact[] | (() => readonly CanaryArtifact[]) = [],
   epoch = 0,
 ): Response | null {
   const prefix = normalizeAdminPrefix(config.adminPathPrefix);
@@ -221,22 +227,26 @@ export function handleAdminAndSiemRequest(
 
   if (sub === '/' || sub === '/dashboard') {
     const queryToken = url.searchParams.get('token') ?? '';
-    return new Response(renderDashboardHtml(prefix, queryToken), {
+    const nonce = generateNonce();
+    return new Response(renderDashboardHtml(prefix, queryToken, nonce), {
       status: 200,
       headers: {
         ...baseHeaders,
         'Content-Type': 'text/html; charset=utf-8',
-        'Content-Security-Policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+        'Content-Security-Policy': `default-src 'self'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; frame-ancestors 'none'`,
       },
     });
   }
+
+  const resolveSessions = () => (typeof sessionsOrGetter === 'function' ? sessionsOrGetter() : sessionsOrGetter);
+  const resolveCanaries = () => (typeof canariesOrGetter === 'function' ? canariesOrGetter() : canariesOrGetter);
 
   if (sub === '/api/stats') {
     return new Response(
       JSON.stringify({
         epoch,
         totals: telemetry.getTotals(),
-        sessions,
+        sessions: resolveSessions(),
         recentEvents: telemetry.getEvents(since, limit),
       }),
       {
@@ -253,8 +263,8 @@ export function handleAdminAndSiemRequest(
     return new Response(formatNdjson(telemetry.getEvents(since, limit)), {
       status: 200,
       headers: {
+        ...baseHeaders,
         'Content-Type': 'application/x-ndjson; charset=utf-8',
-        'Cache-Control': 'no-store',
       },
     });
   }
@@ -263,8 +273,8 @@ export function handleAdminAndSiemRequest(
     return new Response(formatCefFeed(telemetry.getEvents(since, limit)), {
       status: 200,
       headers: {
+        ...baseHeaders,
         'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'no-store',
       },
     });
   }
@@ -273,8 +283,8 @@ export function handleAdminAndSiemRequest(
     return new Response(formatEcsNdjson(telemetry.getEvents(since, limit)), {
       status: 200,
       headers: {
+        ...baseHeaders,
         'Content-Type': 'application/x-ndjson; charset=utf-8',
-        'Cache-Control': 'no-store',
       },
     });
   }
@@ -283,28 +293,28 @@ export function handleAdminAndSiemRequest(
     return new Response(formatOcsfNdjson(telemetry.getEvents(since, limit)), {
       status: 200,
       headers: {
+        ...baseHeaders,
         'Content-Type': 'application/x-ndjson; charset=utf-8',
-        'Cache-Control': 'no-store',
       },
     });
   }
 
   if (sub === '/siem/stix') {
-    return new Response(JSON.stringify(formatStixBundle(sessions), null, 2), {
+    return new Response(JSON.stringify(formatStixBundle(resolveSessions()), null, 2), {
       status: 200,
       headers: {
+        ...baseHeaders,
         'Content-Type': 'application/stix+json; version=2.1',
-        'Cache-Control': 'no-store',
       },
     });
   }
 
   if (sub === '/siem/canaries') {
-    return new Response(JSON.stringify(formatCanaryFeed(canaries), null, 2), {
+    return new Response(JSON.stringify(formatCanaryFeed(resolveCanaries()), null, 2), {
       status: 200,
       headers: {
+        ...baseHeaders,
         'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store',
       },
     });
   }
@@ -312,11 +322,11 @@ export function handleAdminAndSiemRequest(
   if (sub === '/siem/ioc') {
     const rawSev = url.searchParams.get('min_severity');
     const minSev: AlertSeverity = rawSev === 'critical' || rawSev === 'high' ? rawSev : 'medium';
-    return new Response(formatIocBlocklist(sessions, minSev, telemetry.getMaxSeverityMap()), {
+    return new Response(formatIocBlocklist(resolveSessions(), minSev, telemetry.getMaxSeverityMap()), {
       status: 200,
       headers: {
+        ...baseHeaders,
         'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'no-store',
       },
     });
   }

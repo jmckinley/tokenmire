@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { configFromEnv } from './core/config.ts';
+import { normalizeAdminPrefix } from './core/dashboard.ts';
 import { buildDecoyCatalog } from './core/path-generator.ts';
 import { parseEnvFile } from './core/doctor.ts';
 import { createTarpitServer } from './adapters/node.ts';
@@ -11,7 +12,8 @@ const fileEnv = fs.existsSync(envPath) ? parseEnvFile(fs.readFileSync(envPath, '
 const mergedEnv: Record<string, string | undefined> = { ...fileEnv, ...process.env };
 
 const config = configFromEnv(mergedEnv);
-const port = Number(mergedEnv.PORT ?? 8787);
+const parsedPort = Number(mergedEnv.PORT);
+const port = Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? Math.floor(parsedPort) : 8787;
 
 const catalog = buildDecoyCatalog(config);
 
@@ -25,8 +27,8 @@ server.listen(port, () => {
   console.log(`[tokenmire] listening on http://localhost:${port}`);
   console.log(`[tokenmire] active decoys: ${catalog.decoys.length} (window=${catalog.windowId}, robots=${catalog.robotsPaths.length})`);
   if (config.dashboardToken) {
-    const prefix = (config.adminPathPrefix || '/_tarpit').replace(/\/+$/, '');
-    console.log(`[tokenmire] live dashboard: http://localhost:${port}${prefix}/dashboard?token=${config.dashboardToken}`);
+    const prefix = normalizeAdminPrefix(config.adminPathPrefix);
+    console.log(`[tokenmire] live dashboard: http://localhost:${port}${prefix}/dashboard (Authorization: Bearer <DASHBOARD_TOKEN>)`);
     console.log(`[tokenmire] SIEM feeds:     ${prefix}/siem/{ndjson,cef,ecs,ocsf,stix,canaries,ioc}`);
   }
   console.log(`[tokenmire] sample decoy paths:`);

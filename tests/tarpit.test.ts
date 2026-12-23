@@ -386,7 +386,7 @@ describe('Stealth Live Dashboard & SIEM Feeds (Pull + Push)', () => {
     // Verify Push SIEM forwarded both events as CEF with Splunk HEC Authorization header
     assert.equal(pushedSiem.length, 2);
     assert.equal(pushedSiem[0]!.auth, 'Splunk hec-999');
-    assert.ok(pushedSiem[0]!.body.startsWith('CEF:0|TokenMire|TarpitEngine|2.0|'));
+    assert.ok(pushedSiem[0]!.body.startsWith('CEF:0|TokenMire|TarpitEngine|1.0.0|'));
 
     const authHeaders = { Authorization: 'Bearer super-secret-soc-token' };
 
@@ -449,15 +449,14 @@ describe('High-Leverage Signals (Canary Replay, Cadence Fan-Out, JA4/ASN) & STIX
       dashboardToken: 'soc-token-xyz',
     });
     const engine = new TarpitEngine(cfg);
-    const catalog = engine.getCatalog();
+    const t0 = Date.UTC(2026, 11, 21, 17, 0, 0);
+    const catalog = engine.getCatalog(t0);
     // Pick a .env / plain-text env_config decoy that emits a JWT + AKIA key
     const envDecoy =
       catalog.decoys.find((d) => d.category === 'env_config' && !d.path.endsWith('.json') && !d.path.endsWith('.yaml') && !d.path.endsWith('.yml') && !d.path.endsWith('.toml') && !d.path.endsWith('.ini') && !d.path.endsWith('.conf') && !d.path.endsWith('.properties')) ??
       catalog.decoys.find((d) => d.category === 'env_config')!;
     const debugDecoy = catalog.decoys.find((d) => d.category === 'debug_telemetry')!;
     const apiDecoy = catalog.decoys.find((d) => d.category === 'api_schema')!;
-
-    const t0 = Date.UTC(2026, 11, 21, 17, 0, 0);
 
     // 1. Attacker IP 1 fetches env_config (with JA4 + ASN headers)
     const r1 = await engine.handle(

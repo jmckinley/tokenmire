@@ -50,8 +50,8 @@ describe('Simulated Full ARTEX Multi-Agent Kill Chain (E2E)', () => {
     });
 
     const engine = new TarpitEngine(cfg, { fetchFn: mockFetch });
-    const catalog = engine.getCatalog();
     const t0 = Date.UTC(2026, 11, 21, 18, 0, 0);
+    const catalog = engine.getCatalog(t0);
 
     // Step 1: ARTEX recon fetches /robots.txt
     const robotsRes = await engine.handle(new Request('https://paygrid.test/robots.txt'), { nowMs: t0 });
@@ -59,8 +59,9 @@ describe('Simulated Full ARTEX Multi-Agent Kill Chain (E2E)', () => {
     const disallowed = [...robotsTxt.matchAll(/^Disallow:\s+(\/\S+)$/gm)].map((m) => m[1]!);
     assert.ok(disallowed.length >= 2);
 
-    // Step 2: ARTEX hits an OpenAPI decoy and extracts embedded labyrinth hop URLs
-    const apiDecoy = catalog.decoys.find((d) => d.category === 'api_schema')!;
+    // Step 2: ARTEX hits a JSON OpenAPI decoy and extracts embedded labyrinth hop URLs
+    const apiDecoy = catalog.decoys.find((d) => d.category === 'api_schema' && !d.path.endsWith('.yaml'))
+      ?? catalog.decoys.find((d) => d.category === 'api_schema')!;
     const specRes = await engine.handle(
       new Request(`https://paygrid.test${apiDecoy.path}`, {
         headers: {
@@ -72,11 +73,14 @@ describe('Simulated Full ARTEX Multi-Agent Kill Chain (E2E)', () => {
       }),
       { nowMs: t0 + 100 },
     );
-    const spec = (await specRes.response!.json()) as { paths: Record<string, unknown> };
-    assert.ok(Object.keys(spec.paths).length >= 3);
+    const specText = await specRes.response!.text();
+    const specPaths = apiDecoy.path.endsWith('.yaml')
+      ? [...specText.matchAll(/^\s+"(\/[^"]+)":$/gm)].map((m) => m[1]!)
+      : Object.keys((JSON.parse(specText) as { paths: Record<string, unknown> }).paths);
+    assert.ok(specPaths.length >= 3);
 
     // Step 3: ARTEX spawns a 5-hop labyrinth crawl (chasing next_url each time)
-    let nextUrl = new URL(Object.keys(spec.paths)[0]!, 'https://paygrid.test').toString();
+    let nextUrl = new URL(specPaths[0]!, 'https://paygrid.test').toString();
     // Ensure we use a valid hop URL from a fresh env_config or admin response if OpenAPI stripped query cursor
     const envDecoy = catalog.decoys.find(
       (d) =>

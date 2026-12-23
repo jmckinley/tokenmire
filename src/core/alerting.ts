@@ -71,7 +71,12 @@ export function classifySeverity(params: {
 }
 
 function sanitizeMarkdownInline(val: string): string {
-  return val.replace(/[`\r\n]/g, ' ').slice(0, 200);
+  return val
+    .replace(/[`\x00-\x1f\x7f]/g, ' ')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .slice(0, 200);
 }
 
 export function formatAlertPayload(
@@ -92,7 +97,7 @@ export function formatAlertPayload(
       blocks: [
         {
           type: 'header',
-          text: { type: 'plain_text', text: `${emoji} ${headline}` },
+          text: { type: 'plain_text', text: `${emoji} ${headline}`.slice(0, 150) },
         },
         {
           type: 'section',
@@ -121,7 +126,8 @@ export function formatAlertPayload(
   if (format === 'discord') {
     const color = event.severity === 'critical' ? 0xdc2626 : event.severity === 'high' ? 0xf59e0b : 0x2563eb;
     return {
-      content: headline,
+      content: headline.slice(0, 2000),
+      allowed_mentions: { parse: [] },
       embeds: [
         {
           title: headline,
@@ -146,7 +152,7 @@ export function formatAlertPayload(
       event_action: 'trigger',
       dedup_key: `tokenmire:${event.ip}:${event.windowId}`,
       payload: {
-        summary: `${headline}: ${event.ip} -> ${event.method} ${event.path}`,
+        summary: `${headline}: ${event.ip} -> ${event.method} ${event.path}`.slice(0, 1024),
         severity: event.severity === 'critical' ? 'critical' : event.severity === 'high' ? 'error' : 'warning',
         source: 'tokenmire',
         timestamp: event.timestamp,
@@ -242,9 +248,20 @@ export class SessionAndAlertManager {
     if (params.isCredentialAttempt) s.credentialAttempts += 1;
     s.canaryReplays += params.canaryReplayCount;
     s.maxAiAgentScore = Math.max(s.maxAiAgentScore, params.aiAgentScore);
-    if (params.fingerprint?.ja4 || params.fingerprint?.asn) {
-      s.fingerprint = { ...s.fingerprint, ...params.fingerprint };
-      s.clusterKey = clusterKey;
+    if (params.fingerprint) {
+      const merged: ClientFingerprint = { ...(s.fingerprint ?? {}) };
+      if (params.fingerprint.ja4) merged.ja4 = params.fingerprint.ja4;
+      if (params.fingerprint.ja3) merged.ja3 = params.fingerprint.ja3;
+      if (params.fingerprint.asn !== undefined) merged.asn = params.fingerprint.asn;
+      if (params.fingerprint.asOrg) merged.asOrg = params.fingerprint.asOrg;
+      if (params.fingerprint.country) merged.country = params.fingerprint.country;
+      s.fingerprint = merged;
+      // Preserve highest-specificity cluster key: ja4 > asn > ip
+      if (merged.ja4) {
+        s.clusterKey = `ja4:${merged.ja4}`;
+      } else if (merged.asn !== undefined && !s.clusterKey.startsWith('ja4:')) {
+        s.clusterKey = `asn:${merged.asn}`;
+      }
     }
     s.categories.add(params.category);
     s.totalBytesServed += params.bytesServed;
@@ -335,10 +352,20 @@ export class SessionAndAlertManager {
     }
 
     const s = this.sessions.get(event.ip);
+    const prevAlertAtMs = s?.lastAlertAtMs ?? 0;
+    const prevAlertSeverityRank = s?.lastAlertSeverityRank ?? 0;
+    const nextRank = Math.max(prevAlertSeverityRank, SEVERITY_RANK[event.severity]);
     if (s) {
       s.lastAlertAtMs = nowMs;
-      s.lastAlertSeverityRank = Math.max(s.lastAlertSeverityRank, SEVERITY_RANK[event.severity]);
+      s.lastAlertSeverityRank = nextRank;
     }
+
+    const rollbackIfUnchanged = () => {
+      if (s && s.lastAlertAtMs === nowMs && s.lastAlertSeverityRank === nextRank) {
+        s.lastAlertAtMs = prevAlertAtMs;
+        s.lastAlertSeverityRank = prevAlertSeverityRank;
+      }
+    };
 
     const payload = formatAlertPayload(config, event);
     try {
@@ -348,8 +375,10 @@ export class SessionAndAlertManager {
         signal: AbortSignal.timeout(5000),
         body: JSON.stringify(payload),
       });
+      if (!res.ok) rollbackIfUnchanged();
       return res.ok;
     } catch {
+      rollbackIfUnchanged();
       return false;
     }
   }

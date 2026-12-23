@@ -5,18 +5,38 @@
 
 export type Rng = () => number;
 
-export function hashString(input: string): number {
-  let h = 0x811c9dc5;
+const TEXT_ENCODER = new TextEncoder();
+
+export function hashString(input: string, init = 0x811c9dc5): number {
+  let h = init >>> 0;
   for (let i = 0; i < input.length; i++) {
     h ^= input.charCodeAt(i);
     h = Math.imul(h, 0x01000193);
   }
+  // Avalanche mix
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
   return h >>> 0;
 }
 
-/** 64-bit style mixed tag (two independent 32-bit FNV/Murmur lanes) for stronger stateless tags. */
+/**
+ * Derives 128 bits of state (4 independent 32-bit lanes) from an arbitrary-length seed string
+ * so long TARPIT_SEED values are not bottlenecked to 32-bit entropy.
+ */
+function seedTo128(seed: string): [number, number, number, number] {
+  const s0 = hashString(`lane0:${seed.length}:${seed}`, 0x811c9dc5);
+  const s1 = hashString(`lane1:${seed}:${seed.length}`, 0x9e3779b9);
+  const s2 = hashString(`${seed}:lane2:${s0}`, 0x85ebca6b);
+  const s3 = hashString(`${s1}:lane3:${seed}`, 0xc2b2ae35);
+  return [s0, s1, s2, s3];
+}
+
+/** 128-bit seeded tag generator (4-lane sfc32) for stateless labyrinth hop signatures. */
 export function keyedTag(seed: string, value: string, length = 10): string {
-  const rng = createRng(`ktag:v2:${seed}:${value}:${seed.length}`);
+  const rng = createRng(`ktag:v3:${seed}:${value}:${seed.length}`);
   const alphabet = '0123456789abcdefghijklmnopqrstuvwxyz';
   let out = '';
   for (let i = 0; i < length; i++) {
@@ -25,15 +45,27 @@ export function keyedTag(seed: string, value: string, length = 10): string {
   return out;
 }
 
+/**
+ * 128-bit state deterministic PRNG (sfc32) with 15 warm-up rounds.
+ * Preserves 128 bits of seed entropy while remaining 100% synchronous and zero-dependency.
+ */
 export function createRng(seed: string): Rng {
-  let a = hashString(seed);
-  a = Math.imul(a ^ (a >>> 16), 0x45d9f3b) >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  let [a, b, c, d] = seedTo128(seed);
+  const next = (): number => {
+    a |= 0;
+    b |= 0;
+    c |= 0;
+    d |= 0;
+    const t = (((a + b) | 0) + d) | 0;
+    d = (d + 1) | 0;
+    a = b ^ (b >>> 9);
+    b = (c + (c << 3)) | 0;
+    c = (c << 21) | (c >>> 11);
+    c = (c + t) | 0;
+    return (t >>> 0) / 4294967296;
   };
+  for (let i = 0; i < 15; i++) next();
+  return next;
 }
 
 export function randInt(rng: Rng, minInclusive: number, maxInclusive: number): number {
@@ -84,7 +116,7 @@ export function randBase64Url(rng: Rng, length: number): string {
 }
 
 export function encodeBase64Url(input: string): string {
-  const bytes = new TextEncoder().encode(input);
+  const bytes = TEXT_ENCODER.encode(input);
   let binary = '';
   for (let i = 0; i < bytes.length; i++) {
     binary += String.fromCharCode(bytes[i]!);

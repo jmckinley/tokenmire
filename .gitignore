@@ -9,6 +9,7 @@ node_modules/
 dist/
 coverage/
 
-# OS & editor files
+# OS, media & editor files
 .DS_Store
 *.log
+*.mp4

@@ -294,7 +294,18 @@ export function buildDecoyCatalog(config: TarpitConfig, nowMs = Date.now(), epoc
   const orgKey = config.organizationHint ?? '';
   const cacheKey = `${config.seed}|${orgKey}|${config.decoysPerCategory}|w${windowId}|e${epoch}`;
   const cached = CATALOG_CACHE.get(cacheKey);
-  if (cached) return cached;
+  if (cached) {
+    // True LRU refresh
+    CATALOG_CACHE.delete(cacheKey);
+    CATALOG_CACHE.set(cacheKey, cached);
+    return cached;
+  }
+
+  // Anchor backup date tokens deterministically to windowId so isolates/restarts within the same window match 100%
+  const windowAnchorMs =
+    config.rotationWindowHours > 0
+      ? windowId * config.rotationWindowHours * 3_600_000
+      : Date.UTC(2026, 0, 1);
 
   const effectiveSeed = `${config.seed}:w${windowId}:e${epoch}`;
   const rng = createRng(effectiveSeed);
@@ -308,7 +319,7 @@ export function buildDecoyCatalog(config: TarpitConfig, nowMs = Date.now(), epoc
     let attempts = 0;
     while (generated < perCategory && attempts < perCategory * 12) {
       attempts++;
-      const candidate = generatePathForCategory(rng, category, nowMs, config.organizationHint);
+      const candidate = generatePathForCategory(rng, category, windowAnchorMs, config.organizationHint);
       const normalized = candidate.path.toLowerCase();
       if (byPath.has(normalized)) continue;
 
@@ -341,7 +352,7 @@ export function buildDecoyCatalog(config: TarpitConfig, nowMs = Date.now(), epoc
     robotsPaths.push(d.path);
   }
 
-  const catalog: DecoyCatalog = { effectiveSeed, windowId, decoys, byPath, robotsPaths };
+  const catalog: DecoyCatalog = { effectiveSeed, windowId, epoch, decoys, byPath, robotsPaths };
   if (CATALOG_CACHE.size >= MAX_CACHE_ENTRIES) {
     const oldestKey = CATALOG_CACHE.keys().next().value;
     if (oldestKey) CATALOG_CACHE.delete(oldestKey);

@@ -10,12 +10,14 @@ compatibility_date = "2026-12-01"
 # TARPIT_ORG_HINT = "acme"
 # Auto-rotate generated paths every 24h (previous window remains valid for graceful overlap)
 ROTATION_WINDOW_HOURS = "24"
+EPOCH_REFRESH_COOLDOWN_MIN = "120"
 DECOYS_PER_CATEGORY = "6"
 # Realistic TTFB jitter + bursty chunking
 BASE_TTFB_MS = "350"
 DRIP_DELAY_MS = "180"
 DRIP_CHUNKS = "5"
 MAX_CONCURRENT_PER_IP = "4"
+MAX_GLOBAL_CONCURRENT_STREAMS = "500"
 # Alerting (auto-detects Slack, Discord, PagerDuty, or generic SIEM JSON)
 # ALERT_WEBHOOK_URL = "https://hooks.slack.com/services/..."
 # ALERT_FORMAT = "auto"
@@ -31,5 +33,5 @@ MAX_CONCURRENT_PER_IP = "4"
 ADMIN_PATH_PREFIX = "/_tarpit"
 # Optional Push SIEM Forwarding (Splunk HEC, Sentinel DCR, Datadog Logs, Cribl)
 # SIEM_PUSH_URL = "https://splunk.example.com:8088/services/collector/raw"
-# SIEM_PUSH_FORMAT = "ecs" # ecs | cef | ndjson
+# SIEM_PUSH_FORMAT = "ecs" # ecs | cef | ocsf | ndjson
 # Put SIEM_PUSH_TOKEN and DASHBOARD_TOKEN in Wrangler secrets!

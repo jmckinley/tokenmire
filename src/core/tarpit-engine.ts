@@ -54,14 +54,31 @@ export function detectArtexIndicators(request: Request, url: URL): string[] {
   return indicators;
 }
 
+const TEXT_ENCODER = new TextEncoder();
+const TEXT_DECODER = new TextDecoder();
+
 const IPV4_RE = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
-const IPV6_RE = /^[0-9a-fA-F:]{2,45}$/;
+
+function isValidIpv6(candidate: string): boolean {
+  if (!candidate.includes(':') || candidate.length < 2 || candidate.length > 45) return false;
+  if (/[^0-9a-fA-F:]/.test(candidate)) return false;
+  const doubleColons = candidate.split('::');
+  if (doubleColons.length > 2) return false;
+  if (doubleColons.length === 2) {
+    const left = doubleColons[0] ? doubleColons[0].split(':') : [];
+    const right = doubleColons[1] ? doubleColons[1].split(':') : [];
+    const groups = [...left, ...right];
+    if (groups.length > 7) return false;
+    return groups.every((g) => /^[0-9a-fA-F]{1,4}$/.test(g));
+  }
+  const groups = candidate.split(':');
+  return groups.length === 8 && groups.every((g) => /^[0-9a-fA-F]{1,4}$/.test(g));
+}
 
 export function isValidIp(candidate: string): boolean {
   if (!candidate || candidate.length > 45) return false;
   if (IPV4_RE.test(candidate)) return true;
-  if (candidate.includes(':') && IPV6_RE.test(candidate)) return true;
-  return false;
+  return isValidIpv6(candidate);
 }
 
 export function extractClientIp(
@@ -79,8 +96,18 @@ export function extractClientIp(
     if (cfIp) return cfIp;
   }
   if (config.trustedProxy === 'xff') {
-    const xff = pickValid(request.headers.get('x-forwarded-for')?.split(',')[0]);
-    if (xff) return xff;
+    const rawXff = request.headers.get('x-forwarded-for');
+    if (rawXff) {
+      // Standard reverse proxies append client IP to the right; pick Nth-from-right based on trustedProxyHops
+      const parts = rawXff
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      const hops = Math.max(1, config.trustedProxyHops ?? 1);
+      const idx = Math.max(0, parts.length - hops);
+      const xff = pickValid(parts[idx]);
+      if (xff) return xff;
+    }
     const xri = pickValid(request.headers.get('x-real-ip') ?? undefined);
     if (xri) return xri;
   }
@@ -104,7 +131,7 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
 }
 
 async function maybeGzipBytes(text: string, gzip: boolean): Promise<Uint8Array> {
-  const raw = new TextEncoder().encode(text);
+  const raw = TEXT_ENCODER.encode(text);
   if (!gzip || typeof CompressionStream === 'undefined') {
     return raw;
   }
@@ -176,6 +203,8 @@ function createAdaptiveDripStream(
           }
         }
         if (!cancelled) controller.close();
+      } catch {
+        // Stream cancelled or closed concurrently by client
       } finally {
         finish();
       }
@@ -211,7 +240,7 @@ async function readBoundedBody(request: Request, maxBytes = 4096): Promise<strin
     merged.set(c, offset);
     offset += c.length;
   }
-  return new TextDecoder().decode(merged);
+  return TEXT_DECODER.decode(merged);
 }
 
 export class TarpitEngine {
@@ -224,6 +253,7 @@ export class TarpitEngine {
   private readonly cadenceTracker: CadenceTracker;
   private readonly onEvent?: (event: TarpitEvent) => void;
   private readonly activeStreamsByIp = new Map<string, number>();
+  private totalActiveStreams = 0;
   private epoch = 0;
   private lastEpochRefreshMs = 0;
 
@@ -254,7 +284,8 @@ export class TarpitEngine {
    * request streams for legitimate non-decoy POST/PUT routes.
    */
   isDecoyCandidate(url: URL, method: string, nowMs = Date.now()): boolean {
-    if (this.config.dashboardToken && method === 'GET') {
+    const upperMethod = method.toUpperCase();
+    if (this.config.dashboardToken && upperMethod === 'GET') {
       const prefix = normalizeAdminPrefix(this.config.adminPathPrefix);
       if (url.pathname === prefix || url.pathname.startsWith(`${prefix}/`)) {
         return true;
@@ -263,7 +294,7 @@ export class TarpitEngine {
     if (
       this.config.enableRobotsLure &&
       url.pathname === '/robots.txt' &&
-      (method === 'GET' || method === 'HEAD')
+      (upperMethod === 'GET' || upperMethod === 'HEAD')
     ) {
       return true;
     }
@@ -282,15 +313,15 @@ export class TarpitEngine {
     const url = new URL(request.url);
     const upperMethod = request.method.toUpperCase();
 
-    // 0. Stealth live telemetry dashboard & pull SIEM feeds (returns null/404 if unauthenticated)
-    if (upperMethod === 'GET') {
+    // 0. Stealth live telemetry dashboard & pull SIEM feeds (lazy getters so normal GETs do zero allocations)
+    if (upperMethod === 'GET' && this.config.dashboardToken) {
       const adminRes = handleAdminAndSiemRequest(
         request,
         url,
         this.config,
         this.telemetry,
-        this.sessionAlerts.listSessions(),
-        this.canaryRegistry.list(),
+        () => this.sessionAlerts.listSessions(),
+        () => this.canaryRegistry.list(),
         this.epoch,
       );
       if (adminRes) {
@@ -310,7 +341,7 @@ export class TarpitEngine {
       headers.set('Content-Type', 'text/plain; charset=utf-8');
       headers.set('Cache-Control', 'public, max-age=3600');
       if (upperMethod === 'HEAD') {
-        headers.set('Content-Length', String(new TextEncoder().encode(robotsBody).length));
+        headers.set('Content-Length', String(TEXT_ENCODER.encode(robotsBody).length));
       }
       return {
         matched: true,
@@ -337,12 +368,13 @@ export class TarpitEngine {
     }
 
     const depth = Math.max(1, Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
+    const matchedEpoch = hit.catalog.epoch;
     const adminPortalPath = hit.catalog.decoys.find((d) => d.category === 'admin_portal')?.path;
     const payload = generateDecoyPayload(this.config, hit.decoy, url, upperMethod, {
       bodyText,
       nowMs,
       windowId: hit.catalog.windowId,
-      epoch: activeEpoch,
+      epoch: matchedEpoch,
       adminPortalPath,
     });
 
@@ -353,16 +385,21 @@ export class TarpitEngine {
       this.config.aiProvider !== 'none' &&
       this.config.aiApiKey
     ) {
-      const chainKey = `${this.config.seed}:w${hit.catalog.windowId}:e${activeEpoch}:${hit.decoy.path}`;
+      const chainKey = `${this.config.seed}:w${hit.catalog.windowId}:e${matchedEpoch}:${hit.decoy.path}`;
+      const aiContentType = payload.gzip
+        ? url.pathname.toLowerCase().endsWith('.json.gz')
+          ? 'application/json; charset=utf-8'
+          : 'application/sql; charset=utf-8'
+        : payload.contentType;
       const aiBody = await this.aiSynthesizer.synthesize(
         this.config,
         {
           category: hit.decoy.category,
           path: url.pathname,
-          contentType: payload.contentType,
+          contentType: aiContentType,
           method: upperMethod,
           windowId: hit.catalog.windowId,
-          epoch: activeEpoch,
+          epoch: matchedEpoch,
           depth,
           businessContext: this.config.aiBusinessContext,
           attackerSnippet: bodyText || undefined,
@@ -407,141 +444,152 @@ export class TarpitEngine {
       }
     }
 
-    // Reserve per-IP concurrency slot synchronously BEFORE any async TTFB sleep (fixes race condition)
+    // Reserve per-IP & global concurrency slot synchronously BEFORE any async TTFB sleep
     const depthMultiplier = Math.min(3, 1 + (depth - 1) * 0.25);
     const currentOpen = this.activeStreamsByIp.get(ip) ?? 0;
-    const canThrottle = currentOpen < Math.max(1, this.config.maxConcurrentPerIp);
+    const maxGlobal = Math.max(1, this.config.maxGlobalConcurrentStreams ?? 500);
+    const canThrottle =
+      currentOpen < Math.max(1, this.config.maxConcurrentPerIp) &&
+      this.totalActiveStreams < maxGlobal;
     let slotReserved = false;
     if (canThrottle) {
       this.activeStreamsByIp.set(ip, currentOpen + 1);
+      this.totalActiveStreams += 1;
       slotReserved = true;
     }
 
     const releaseSlot = () => {
       if (!slotReserved) return;
       slotReserved = false;
+      this.totalActiveStreams = Math.max(0, this.totalActiveStreams - 1);
       const cur = this.activeStreamsByIp.get(ip) ?? 0;
       if (cur <= 1) this.activeStreamsByIp.delete(ip);
       else this.activeStreamsByIp.set(ip, cur - 1);
     };
 
-    const ttfbMs = canThrottle && this.config.baseTtfbMs > 0
-      ? Math.floor(this.config.baseTtfbMs * depthMultiplier * (0.7 + Math.random() * 0.6))
-      : 0;
-    const chunkDelayMs = canThrottle && upperMethod !== 'HEAD' && this.config.dripDelayMs > 0
-      ? Math.floor(this.config.dripDelayMs * depthMultiplier)
-      : 0;
-    const estTotalDelayMs = ttfbMs + (chunkDelayMs > 0 ? chunkDelayMs * Math.max(0, this.config.dripChunks - 1) : 0);
+    try {
+      const ttfbMs = canThrottle && this.config.baseTtfbMs > 0
+        ? Math.floor(this.config.baseTtfbMs * depthMultiplier * (0.7 + Math.random() * 0.6))
+        : 0;
+      const chunkDelayMs = canThrottle && upperMethod !== 'HEAD' && this.config.dripDelayMs > 0
+        ? Math.floor(this.config.dripDelayMs * depthMultiplier)
+        : 0;
+      const estTotalDelayMs = ttfbMs + (chunkDelayMs > 0 ? chunkDelayMs * Math.max(0, this.config.dripChunks - 1) : 0);
 
-    const nextHitCount = this.sessionAlerts.getNextHitCount(ip);
-    const aiAgentScore = computeAiAgentScore({
-      canaryReplays: replayedCanaries.length,
-      isLabyrinthHop: hit.decoy.category === 'labyrinth_hop',
-      isCredentialAttempt,
-      knownAofIndicators: staticIndicators.length,
-      burstCount2s: cadence.burstCount2s,
-      interRequestMs: cadence.interRequestMs,
-      sessionHitCount: nextHitCount,
-    });
+      const nextHitCount = this.sessionAlerts.getNextHitCount(ip);
+      const aiAgentScore = computeAiAgentScore({
+        canaryReplays: replayedCanaries.length,
+        isLabyrinthHop: hit.decoy.category === 'labyrinth_hop',
+        isCredentialAttempt,
+        knownAofIndicators: staticIndicators.length,
+        burstCount2s: cadence.burstCount2s,
+        interRequestMs: cadence.interRequestMs,
+        sessionHitCount: nextHitCount,
+      });
 
-    const { session, severity, triggerReason } = this.sessionAlerts.recordHit({
-      ip,
-      nowIso,
-      category: hit.decoy.category,
-      artexIndicators: indicators,
-      isCredentialAttempt,
-      canaryReplayCount: replayedCanaries.length,
-      aiAgentScore,
-      burstCount2s: cadence.burstCount2s,
-      fingerprint: fingerprint.ja4 || fingerprint.ja3 || fingerprint.asn || fingerprint.country ? fingerprint : undefined,
-      bytesServed: transmittedBytes,
-      tokensBurned: estTokens,
-      dripMs: estTotalDelayMs,
-    });
+      const hasFingerprint = Object.keys(fingerprint).length > 0;
+      const { session, severity, triggerReason } = this.sessionAlerts.recordHit({
+        ip,
+        nowIso,
+        category: hit.decoy.category,
+        artexIndicators: indicators,
+        isCredentialAttempt,
+        canaryReplayCount: replayedCanaries.length,
+        aiAgentScore,
+        burstCount2s: cadence.burstCount2s,
+        fingerprint: hasFingerprint ? fingerprint : undefined,
+        bytesServed: transmittedBytes,
+        tokensBurned: estTokens,
+        dripMs: estTotalDelayMs,
+      });
 
-    // Cooldown-gated post-attack epoch refresh: rotates paths & named content for future waves
-    // while keeping activeEpoch alive in overlap so the currently trapped session stays hooked!
-    if (severity === 'critical' && this.config.epochRefreshCooldownMin > 0) {
-      const cooldownMs = this.config.epochRefreshCooldownMin * 60_000;
-      if (this.lastEpochRefreshMs === 0 || nowMs - this.lastEpochRefreshMs >= cooldownMs) {
-        this.epoch += 1;
-        this.lastEpochRefreshMs = nowMs;
+      // Cooldown-gated post-attack epoch refresh: rotates paths & named content for future waves
+      // while keeping activeEpoch alive in overlap so the currently trapped session stays hooked!
+      if (severity === 'critical' && this.config.epochRefreshCooldownMin > 0) {
+        const cooldownMs = this.config.epochRefreshCooldownMin * 60_000;
+        if (this.lastEpochRefreshMs === 0 || nowMs - this.lastEpochRefreshMs >= cooldownMs) {
+          this.epoch += 1;
+          this.lastEpochRefreshMs = nowMs;
+        }
       }
-    }
 
-    const event: TarpitEvent = {
-      timestamp: nowIso,
-      ip,
-      method: upperMethod,
-      path: url.pathname,
-      query: url.search,
-      category: hit.decoy.category,
-      statusCode: payload.status,
-      userAgent: request.headers.get('user-agent') ?? '',
-      artexIndicators: indicators,
-      aiAgentScore,
-      interRequestMs: cadence.interRequestMs,
-      burstCount2s: cadence.burstCount2s,
-      canaryReplays: replayedCanaries.map((c) => ({
-        type: c.type,
-        value: c.value,
-        originallyIssuedToIp: c.issuedToIp,
-      })),
-      fingerprint: fingerprint.ja4 || fingerprint.ja3 || fingerprint.asn || fingerprint.country ? fingerprint : undefined,
-      estimatedBytesServed: transmittedBytes,
-      estimatedTokensBurned: estTokens,
-      estimatedDripMs: estTotalDelayMs,
-      windowId: hit.catalog.windowId,
-      epoch: activeEpoch,
-      severity,
-      triggerReason,
-      capturedSnippet: bodyText ? bodyText.slice(0, 256) : undefined,
-      session,
-    };
+      const event: TarpitEvent = {
+        timestamp: nowIso,
+        ip,
+        method: upperMethod,
+        path: url.pathname.slice(0, 512),
+        query: url.search.slice(0, 1024),
+        category: hit.decoy.category,
+        statusCode: payload.status,
+        userAgent: (request.headers.get('user-agent') ?? '').slice(0, 512),
+        artexIndicators: indicators,
+        aiAgentScore,
+        interRequestMs: cadence.interRequestMs,
+        burstCount2s: cadence.burstCount2s,
+        canaryReplays: replayedCanaries.map((c) => ({
+          type: c.type,
+          value: c.value,
+          originallyIssuedToIp: c.issuedToIp,
+        })),
+        fingerprint: hasFingerprint ? fingerprint : undefined,
+        estimatedBytesServed: transmittedBytes,
+        estimatedTokensBurned: estTokens,
+        estimatedDripMs: estTotalDelayMs,
+        windowId: hit.catalog.windowId,
+        epoch: matchedEpoch,
+        severity,
+        triggerReason,
+        capturedSnippet: bodyText ? bodyText.slice(0, 256) : undefined,
+        session,
+      };
 
-    this.telemetry.record(event);
-    this.onEvent?.(event);
+      this.telemetry.record(event);
+      this.onEvent?.(event);
 
-    const alertPromise = this.sessionAlerts.dispatchAlert(this.config, event, nowMs);
-    const siemPromise = this.siemForwarder.push(this.config, event);
-    const bgTasks = Promise.allSettled([alertPromise, siemPromise]);
-    if (options?.waitUntil) {
-      options.waitUntil(bgTasks);
-    } else {
-      void bgTasks;
-    }
+      const alertPromise = this.sessionAlerts.dispatchAlert(this.config, event, nowMs);
+      const siemPromise = this.siemForwarder.push(this.config, event);
+      const bgTasks = Promise.allSettled([alertPromise, siemPromise]);
+      if (options?.waitUntil) {
+        options.waitUntil(bgTasks);
+      } else {
+        void bgTasks;
+      }
 
-    // Apply realistic TTFB jitter before sending headers; release slot cleanly if aborted
-    if (ttfbMs > 0) {
-      const ok = await sleepAbortable(ttfbMs, request.signal);
-      if (!ok) {
+      // Apply realistic TTFB jitter before sending headers; release slot cleanly if aborted
+      if (ttfbMs > 0) {
+        const ok = await sleepAbortable(ttfbMs, request.signal);
+        if (!ok) {
+          releaseSlot();
+          return { matched: true, event, response: new Response(null, { status: 499 }) };
+        }
+      }
+
+      const headers = new Headers(this.config.mirrorHeaders);
+      for (const [k, v] of Object.entries(payload.headers)) {
+        headers.set(k, v);
+      }
+      headers.set('Content-Type', payload.contentType);
+      headers.set('Cache-Control', payload.cacheControl);
+
+      if (upperMethod === 'HEAD') {
         releaseSlot();
-        return { matched: true, event, response: new Response(null, { status: 499 }) };
+        headers.set('Content-Length', String(bytes.length));
+        return {
+          matched: true,
+          event,
+          response: new Response(null, { status: payload.status, headers }),
+        };
       }
-    }
 
-    const headers = new Headers(this.config.mirrorHeaders);
-    for (const [k, v] of Object.entries(payload.headers)) {
-      headers.set(k, v);
-    }
-    headers.set('Content-Type', payload.contentType);
-    headers.set('Cache-Control', payload.cacheControl);
-
-    if (upperMethod === 'HEAD') {
-      releaseSlot();
-      headers.set('Content-Length', String(bytes.length));
+      const stream = createAdaptiveDripStream(bytes, this.config.dripChunks, chunkDelayMs, releaseSlot);
       return {
         matched: true,
         event,
-        response: new Response(null, { status: payload.status, headers }),
+        response: new Response(stream, { status: payload.status, headers }),
       };
+    } catch (err) {
+      releaseSlot();
+      throw err;
     }
-
-    const stream = createAdaptiveDripStream(bytes, this.config.dripChunks, chunkDelayMs, releaseSlot);
-    return {
-      matched: true,
-      event,
-      response: new Response(stream, { status: payload.status, headers }),
-    };
   }
 }

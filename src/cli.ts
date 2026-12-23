@@ -77,26 +77,34 @@ async function runInit(flags: Record<string, string>): Promise<void> {
     `TARPIT_SEED=${seed}`,
     `TARPIT_ORG_HINT=${orgHint}`,
     `ROTATION_WINDOW_HOURS=24`,
+    `EPOCH_REFRESH_COOLDOWN_MIN=120`,
     `DECOYS_PER_CATEGORY=6`,
     `BASE_TTFB_MS=350`,
     `DRIP_DELAY_MS=180`,
     `DRIP_CHUNKS=5`,
     `MAX_CONCURRENT_PER_IP=4`,
+    `MAX_GLOBAL_CONCURRENT_STREAMS=500`,
     `ENABLE_ROBOTS_LURE=true`,
     `TRUSTED_PROXY=${trustedProxy}`,
+    `TRUSTED_PROXY_HOPS=1`,
     `PORT=8787`,
+    `MIRROR_HEADERS_JSON=`,
     `DASHBOARD_TOKEN=${dashboardToken}`,
     `ADMIN_PATH_PREFIX=/_tarpit`,
     `ALERT_WEBHOOK_URL=${alertWebhook}`,
     `ALERT_FORMAT=auto`,
+    `PAGERDUTY_ROUTING_KEY=`,
     `ALERT_COOLDOWN_SEC=60`,
     `SIEM_PUSH_URL=`,
     `SIEM_PUSH_TOKEN=`,
     `SIEM_PUSH_FORMAT=ecs`,
     `AI_PROVIDER=${aiProvider}`,
     `AI_API_KEY=${aiApiKey}`,
+    `AI_MODEL=`,
+    `AI_BASE_URL=`,
     `AI_BUSINESS_CONTEXT=${aiContext}`,
     `AI_MAX_CALLS_PER_HOUR=30`,
+    `AI_TIMEOUT_MS=2500`,
     '',
   ];
 
@@ -107,7 +115,7 @@ async function runInit(flags: Record<string, string>): Promise<void> {
   console.log('\nNext steps:');
   console.log('  1. Verify config:  npm run doctor');
   console.log('  2. Start server:   npm run dev');
-  console.log(`  3. Open dashboard: http://localhost:8787/_tarpit/dashboard?token=${dashboardToken}`);
+  console.log('  3. Open dashboard: http://localhost:8787/_tarpit/dashboard (use DASHBOARD_TOKEN from .env)');
 }
 
 function runDoctor(flags: Record<string, string>): void {
@@ -210,6 +218,7 @@ if (cmd === 'init') {
     const res = await fetch(config.alertWebhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(5000),
       body: JSON.stringify(payload),
     });
     console.log(`Sent ${format} test alert to ${config.alertWebhookUrl} -> HTTP ${res.status}`);

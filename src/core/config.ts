@@ -52,12 +52,23 @@ function parseMirrorHeaders(raw: string | undefined): Record<string, string> | u
   return undefined;
 }
 
+function isPlaceholderSeed(seed: string): boolean {
+  const lower = seed.toLowerCase();
+  return (
+    !seed ||
+    seed === INSECURE_DEFAULT_SEED ||
+    lower.startsWith('replace-with-') ||
+    lower.startsWith('change-me') ||
+    lower.startsWith('your-secret')
+  );
+}
+
 export function configFromEnv(env: Record<string, string | undefined>): TarpitConfig {
   let seed = env.TARPIT_SEED?.trim() || '';
-  if (!seed || seed === INSECURE_DEFAULT_SEED) {
+  if (isPlaceholderSeed(seed)) {
     seed = generateEphemeralSeed();
     console.warn(
-      '[tokenmire] WARNING: TARPIT_SEED is unset or using the insecure default. ' +
+      '[tokenmire] WARNING: TARPIT_SEED is unset or using a placeholder/insecure default. ' +
       'Generated an ephemeral cryptographic seed for this process. Set a persistent TARPIT_SEED in production!',
     );
   }
@@ -71,13 +82,18 @@ export function configFromEnv(env: Record<string, string | undefined>): TarpitCo
     baseTtfbMs: parseNum(env.BASE_TTFB_MS, DEFAULT_CONFIG.baseTtfbMs),
     dripDelayMs: parseNum(env.DRIP_DELAY_MS, DEFAULT_CONFIG.dripDelayMs),
     dripChunks: parseNum(env.DRIP_CHUNKS, DEFAULT_CONFIG.dripChunks),
-    maxConcurrentPerIp: parseNum(env.MAX_CONCURRENT_PER_IP, DEFAULT_CONFIG.maxConcurrentPerIp),
+    maxConcurrentPerIp: Math.max(1, parseNum(env.MAX_CONCURRENT_PER_IP, DEFAULT_CONFIG.maxConcurrentPerIp)),
+    maxGlobalConcurrentStreams: Math.max(
+      1,
+      parseNum(env.MAX_GLOBAL_CONCURRENT_STREAMS, DEFAULT_CONFIG.maxGlobalConcurrentStreams),
+    ),
     enableRobotsLure: parseBool(env.ENABLE_ROBOTS_LURE, DEFAULT_CONFIG.enableRobotsLure),
     alertWebhookUrl: env.ALERT_WEBHOOK_URL?.trim() || undefined,
     alertFormat: parseAlertFormat(env.ALERT_FORMAT, DEFAULT_CONFIG.alertFormat),
     pagerDutyRoutingKey: env.PAGERDUTY_ROUTING_KEY?.trim() || undefined,
     alertCooldownSec: parseNum(env.ALERT_COOLDOWN_SEC, DEFAULT_CONFIG.alertCooldownSec),
     trustedProxy: parseProxyMode(env.TRUSTED_PROXY, DEFAULT_CONFIG.trustedProxy),
+    trustedProxyHops: Math.max(1, Math.floor(parseNum(env.TRUSTED_PROXY_HOPS, DEFAULT_CONFIG.trustedProxyHops))),
     mirrorHeaders: parseMirrorHeaders(env.MIRROR_HEADERS_JSON),
     upstreamOrigin: env.UPSTREAM_ORIGIN?.trim() || undefined,
     aiProvider: parseAiProvider(env.AI_PROVIDER, DEFAULT_CONFIG.aiProvider),

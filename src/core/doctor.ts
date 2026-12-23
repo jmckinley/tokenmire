@@ -54,7 +54,7 @@ export function parseEnvFile(content: string): Record<string, string> {
  */
 export function runConfigDoctor(
   env: Record<string, string | undefined>,
-  nodeVersion = process.versions.node,
+  nodeVersion = typeof process !== 'undefined' && process.versions?.node ? process.versions.node : '22.18.0',
 ): DoctorReport {
   const checks: DoctorCheck[] = [];
 
@@ -123,8 +123,17 @@ export function runConfigDoctor(
     });
   }
 
-  // 5. ALERT_WEBHOOK_URL & PagerDuty pairing
+  // 5. ALERT_WEBHOOK_URL, ALERT_FORMAT & PagerDuty pairing
   const webhook = env.ALERT_WEBHOOK_URL?.trim() ?? '';
+  const alertFmt = env.ALERT_FORMAT?.trim() || 'auto';
+  if (!['auto', 'slack', 'discord', 'pagerduty', 'generic'].includes(alertFmt)) {
+    checks.push({
+      id: 'alert_format',
+      status: 'fail',
+      message: `Invalid ALERT_FORMAT="${alertFmt}".`,
+      fix: 'Set ALERT_FORMAT to "auto", "slack", "discord", "pagerduty", or "generic".',
+    });
+  }
   if (!webhook) {
     checks.push({
       id: 'alert_webhook',
@@ -141,18 +150,27 @@ export function runConfigDoctor(
     });
   } else {
     checks.push({ id: 'alert_webhook', status: 'pass', message: 'ALERT_WEBHOOK_URL is configured and valid.' });
-    if (webhook.includes('events.pagerduty.com') && !(env.PAGERDUTY_ROUTING_KEY?.trim())) {
+    if ((webhook.toLowerCase().includes('events.pagerduty.com') || alertFmt === 'pagerduty') && !(env.PAGERDUTY_ROUTING_KEY?.trim())) {
       checks.push({
         id: 'pagerduty_key',
         status: 'fail',
-        message: 'PagerDuty webhook URL is set, but PAGERDUTY_ROUTING_KEY is missing.',
+        message: 'PagerDuty alerting is enabled, but PAGERDUTY_ROUTING_KEY is missing.',
         fix: 'Set PAGERDUTY_ROUTING_KEY to your PagerDuty Events v2 integration key.',
       });
     }
   }
 
-  // 6. SIEM_PUSH_URL
+  // 6. SIEM_PUSH_URL & SIEM_PUSH_FORMAT
   const siemUrl = env.SIEM_PUSH_URL?.trim() ?? '';
+  const siemFmt = env.SIEM_PUSH_FORMAT?.trim() || 'ecs';
+  if (!['ndjson', 'cef', 'ecs', 'ocsf'].includes(siemFmt)) {
+    checks.push({
+      id: 'siem_format',
+      status: 'fail',
+      message: `Invalid SIEM_PUSH_FORMAT="${siemFmt}".`,
+      fix: 'Set SIEM_PUSH_FORMAT to "ndjson", "cef", "ecs", or "ocsf".',
+    });
+  }
   if (siemUrl) {
     if (!isValidHttpUrl(siemUrl)) {
       checks.push({
@@ -165,9 +183,20 @@ export function runConfigDoctor(
       checks.push({
         id: 'siem_push',
         status: 'pass',
-        message: `SIEM_PUSH_URL configured (format=${env.SIEM_PUSH_FORMAT || 'ecs'}).`,
+        message: `SIEM_PUSH_URL configured (format=${siemFmt}).`,
       });
     }
+  }
+
+  // 6b. UPSTREAM_ORIGIN validation (optional)
+  const upstream = env.UPSTREAM_ORIGIN?.trim() ?? '';
+  if (upstream && !isValidHttpUrl(upstream)) {
+    checks.push({
+      id: 'upstream_origin',
+      status: 'fail',
+      message: 'UPSTREAM_ORIGIN is not a valid http(s) URL.',
+      fix: 'Provide a valid https:// origin URL (e.g. https://app.example.com).',
+    });
   }
 
   // 7. AI_PROVIDER + AI_API_KEY pairing
