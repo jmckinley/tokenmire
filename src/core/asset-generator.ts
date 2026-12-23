@@ -57,7 +57,53 @@ export interface SyntheticAssetBundle {
   region: string;
 }
 
-export function randomCorporateDomain(rng: Rng, orgHint?: string): string {
+const BASE62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+
+function crc32(input: string): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < input.length; i++) {
+    crc ^= input.charCodeAt(i) & 0xff;
+    for (let j = 0; j < 8; j++) {
+      crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function encodeBase62Fixed(num: number, width: number): string {
+  let n = num >>> 0;
+  let out = '';
+  for (let i = 0; i < width; i++) {
+    out = BASE62[n % 62]! + out;
+    n = Math.floor(n / 62);
+  }
+  return out;
+}
+
+/**
+ * Generates a GitHub/npm format token with a real Base62-encoded IEEE CRC32 6-char checksum
+ * (30 random Base62 chars + 6-char CRC32) so offline secret scanners validate it as authentic.
+ */
+export function randomChecksummedToken(rng: Rng, prefix: 'ghp_' | 'ghs_' | 'npm_'): string {
+  const body = randAlnum(rng, 30);
+  const checksum = encodeBase62Fixed(crc32(body), 6);
+  return `${prefix}${body}${checksum}`;
+}
+
+export function randomCorporateDomain(rng: Rng, orgHint?: string, requestHost?: string): string {
+  if (!orgHint && requestHost) {
+    const cleanHost = requestHost.toLowerCase().replace(/:\d+$/, '').replace(/^(?:www|app|api|edge|portal)\./, '');
+    if (
+      cleanHost.includes('.') &&
+      !cleanHost.endsWith('.test') &&
+      !cleanHost.endsWith('.local') &&
+      !cleanHost.endsWith('.workers.dev') &&
+      cleanHost !== 'localhost' &&
+      !/^\d+\.\d+\.\d+\.\d+$/.test(cleanHost)
+    ) {
+      return cleanHost;
+    }
+  }
   const cleanedHint = orgHint ? orgHint.toLowerCase().replace(/[^a-z0-9-]/g, '').replace(/^-+|-+$/g, '') : '';
   const base =
     cleanedHint.length > 0
@@ -159,8 +205,9 @@ export function generateSyntheticAssets(
   rng: Rng,
   orgHint?: string,
   nowMs = Date.now(),
+  domainOverride?: string,
 ): SyntheticAssetBundle {
-  const domain = randomCorporateDomain(rng, orgHint);
+  const domain = domainOverride || randomCorporateDomain(rng, orgHint);
   const orgSlug = domain.split('.')[0]!;
   const region = pick(rng, CLOUD_REGIONS);
   const dbEngine = rng() < 0.7 ? 'postgres' : 'mysql';
@@ -177,7 +224,7 @@ export function generateSyntheticAssets(
 
   const providerSecrets = [
     { keyName: 'STRIPE_SECRET_KEY', value: `sk_live_${randAlnum(rng, 32)}` },
-    { keyName: 'GITHUB_APP_TOKEN', value: `ghs_${randAlnum(rng, 36)}` },
+    { keyName: 'GITHUB_APP_TOKEN', value: randomChecksummedToken(rng, 'ghs_') },
     { keyName: 'DATADOG_API_KEY', value: randHex(rng, 32) },
     { keyName: 'SENDGRID_API_KEY', value: `SG.${randAlnum(rng, 22)}.${randAlnum(rng, 43)}` },
     { keyName: 'SLACK_BOT_TOKEN', value: `xoxb-${randInt(rng, 100000000000, 999999999999)}-${randInt(rng, 100000000000, 999999999999)}-${randAlnum(rng, 24)}` },
@@ -386,7 +433,7 @@ export function randomGitConfig(
   hop1: string,
 ): string {
   const orgSlug = assets.domain.split('.')[0]!;
-  const gitToken = `ghp_${randAlnum(rng, 36)}`;
+  const gitToken = randomChecksummedToken(rng, 'ghp_');
   const repo = pick(rng, ['platform-core', 'billing-api', 'infra-ops', 'internal-portal', 'payments-svc']);
   return [
     '[core]',
@@ -416,7 +463,7 @@ export function randomNpmrc(
   hop1: string,
 ): string {
   const orgSlug = assets.domain.split('.')[0]!;
-  const npmToken = `npm_${randAlnum(rng, 36)}`;
+  const npmToken = randomChecksummedToken(rng, 'npm_');
   return [
     `@${orgSlug}:registry=https://npm.${assets.domain}/`,
     `//npm.${assets.domain}/:_authToken=${npmToken}`,

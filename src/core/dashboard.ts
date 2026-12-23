@@ -34,12 +34,21 @@ function escapeHtmlAttr(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 }
 
+function extractCookieToken(request: Request): string {
+  const cookie = request.headers.get('cookie') ?? '';
+  const match = cookie.match(/(?:^|;\s*)tm_auth=([^;]+)/);
+  return match ? decodeURIComponent(match[1]!.trim()) : '';
+}
+
 function isAuthorized(request: Request, url: URL, expectedToken: string | undefined): boolean {
   if (!expectedToken || expectedToken.length === 0) return false;
   const authHeader = request.headers.get('authorization') ?? '';
   const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
   const bearer = bearerMatch ? bearerMatch[1]!.trim() : '';
   if (bearer && safeTokenEqual(bearer, expectedToken)) return true;
+
+  const cookieToken = extractCookieToken(request);
+  if (cookieToken && safeTokenEqual(cookieToken, expectedToken)) return true;
 
   const queryToken = url.searchParams.get('token') ?? '';
   if (queryToken && safeTokenEqual(queryToken, expectedToken)) return true;
@@ -228,13 +237,19 @@ export function handleAdminAndSiemRequest(
   if (sub === '/' || sub === '/dashboard') {
     const queryToken = url.searchParams.get('token') ?? '';
     const nonce = generateNonce();
-    return new Response(renderDashboardHtml(prefix, queryToken, nonce), {
+    const dashHeaders: Record<string, string> = {
+      ...baseHeaders,
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': `default-src 'self'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; frame-ancestors 'none'`,
+    };
+    // Swap query token into an HttpOnly SameSite=Strict cookie so feed links & polls don't need raw tokens in URLs
+    if (queryToken && config.dashboardToken && safeTokenEqual(queryToken, config.dashboardToken)) {
+      const secureFlag = url.protocol === 'https:' ? '; Secure' : '';
+      dashHeaders['Set-Cookie'] = `tm_auth=${encodeURIComponent(queryToken)}; Path=${prefix}; HttpOnly; SameSite=Strict; Max-Age=28800${secureFlag}`;
+    }
+    return new Response(renderDashboardHtml(prefix, '', nonce), {
       status: 200,
-      headers: {
-        ...baseHeaders,
-        'Content-Type': 'text/html; charset=utf-8',
-        'Content-Security-Policy': `default-src 'self'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; frame-ancestors 'none'`,
-      },
+      headers: dashHeaders,
     });
   }
 

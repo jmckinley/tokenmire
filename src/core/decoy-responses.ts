@@ -5,6 +5,7 @@ import {
   randomAdminRecoveryPayload,
   randomAwsAccessKey,
   randomBcryptHash,
+  randomCorporateDomain,
   randomEmail,
   randomGitConfig,
   randomKubeconfig,
@@ -277,7 +278,16 @@ export function generateDecoyPayload(
   decoy: GeneratedDecoy,
   requestUrl: URL,
   method: string,
-  options?: { bodyText?: string; nowMs?: number; windowId?: number; epoch?: number; adminPortalPath?: string },
+  options?: {
+    bodyText?: string;
+    nowMs?: number;
+    windowId?: number;
+    epoch?: number;
+    adminPortalPath?: string;
+    requestHost?: string;
+    realTlsPem?: string;
+    realSshPem?: string;
+  },
 ): DecoyPayload {
   const nowMs = options?.nowMs ?? Date.now();
   const windowId = options?.windowId ?? 0;
@@ -303,7 +313,10 @@ export function generateDecoyPayload(
   const chainRng = createRng(`chain:${chainKey}`);
   const pageRng = createRng(`payload:v2:${chainKey}:${cursor}:${depth}:${rngMethod}`);
 
-  const assets = generateSyntheticAssets(pageRng, config.organizationHint, assetTimeMs);
+  // Derive one consistent corporate tenant domain per deployment (or Host/orgHint) so all decoys & JWTs match
+  const tenantRng = createRng(`tenant-domain:${config.seed}`);
+  const tenantDomain = randomCorporateDomain(tenantRng, config.organizationHint, options?.requestHost);
+  const assets = generateSyntheticAssets(pageRng, config.organizationHint, assetTimeMs, tenantDomain);
   const domain = assets.domain;
   const brand = domain.split('.')[0]!.toUpperCase();
 
@@ -357,11 +370,8 @@ export function generateDecoyPayload(
             body: JSON.stringify({ error: 'invalid_request', message: 'Missing credentials payload.' }),
           };
         }
-        // Reject obvious non-credential probes (e.g. single-token junk "x") with a realistic 401
-        const looksLikeCreds =
-          rawBody.includes('=') ||
-          rawBody.startsWith('{') ||
-          /(?:pass|pwd|email|user|login|token|code|mfa)/i.test(rawBody);
+        // Reject junk POSTs (e.g. "x" or "garbage=1&asdf=2") without credential-like fields with a realistic 401
+        const looksLikeCreds = /(?:pass|pwd|email|user|login|token|code|mfa)/i.test(rawBody);
         if (!looksLikeCreds) {
           return {
             status: 401,
@@ -585,13 +595,13 @@ export function generateDecoyPayload(
       }
 
       const rawBody = (options?.bodyText ?? '').trim();
-      if (!rawBody || (!rawBody.startsWith('{') && !rawBody.includes('query'))) {
+      if (!rawBody || !/(?:query|mutation|__schema|__type|operationName)/i.test(rawBody)) {
         return {
           status: 400,
           contentType: 'application/json; charset=utf-8',
           cacheControl: 'private, no-cache',
           headers: {},
-          body: JSON.stringify({ errors: [{ message: 'Missing or malformed GraphQL query payload.' }] }),
+          body: JSON.stringify({ errors: [{ message: 'Must provide query string.' }] }),
         };
       }
 
@@ -663,7 +673,7 @@ export function generateDecoyPayload(
             contentType: 'text/plain; charset=utf-8',
             cacheControl: 'private, max-age=60',
             headers: {},
-            body: randomOpenSshPrivateKey(pageRng),
+            body: options?.realSshPem ?? randomOpenSshPrivateKey(pageRng),
           };
         case 'tls-private-key':
           return {
@@ -671,7 +681,7 @@ export function generateDecoyPayload(
             contentType: 'application/x-pem-file; charset=utf-8',
             cacheControl: 'private, max-age=60',
             headers: {},
-            body: randomTlsPrivateKey(pageRng),
+            body: options?.realTlsPem ?? randomTlsPrivateKey(pageRng),
           };
         case 'kubeconfig':
           return {

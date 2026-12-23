@@ -1,5 +1,6 @@
 import { buildDecoyCatalog, makeLabyrinthHopUrl, matchDecoyUrl } from './path-generator.ts';
 import { buildRobotsTxt, generateDecoyPayload } from './decoy-responses.ts';
+import { getOrGenerateWindowKeys } from './crypto-keys.ts';
 import { SessionAndAlertManager } from './alerting.ts';
 import { AiDecoySynthesizer } from './ai-synthesizer.ts';
 import { SiemPushForwarder, TelemetryStore } from './siem.ts';
@@ -450,12 +451,31 @@ export class TarpitEngine {
     const depth = Math.max(1, Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
     const matchedEpoch = hit.catalog.epoch;
     const adminPortalPath = hit.catalog.decoys.find((d) => d.category === 'admin_portal')?.path;
+    const requestHost = request.headers.get('host') ?? url.hostname;
+
+    let realTlsPem: string | undefined;
+    let realSshPem: string | undefined;
+    if (
+      hit.decoy.category === 'crypto_infra' &&
+      (hit.decoy.template === 'ssh-private-key' || hit.decoy.template === 'tls-private-key')
+    ) {
+      const keyCacheId = `${this.config.seed}:w${hit.catalog.windowId}:e${matchedEpoch}:${hit.decoy.path}`;
+      const realKeys = await getOrGenerateWindowKeys(keyCacheId, `deploy@${requestHost.replace(/:\d+$/, '')}`);
+      if (realKeys) {
+        realTlsPem = realKeys.tlsPem;
+        realSshPem = realKeys.sshPem;
+      }
+    }
+
     const payload = generateDecoyPayload(this.config, hit.decoy, url, upperMethod, {
       bodyText,
       nowMs,
       windowId: hit.catalog.windowId,
       epoch: matchedEpoch,
       adminPortalPath,
+      requestHost,
+      realTlsPem,
+      realSshPem,
     });
 
     // Optional nimble AI synthesis for 200 OK decoy payloads (cached + budget-capped, seamless fallback)
@@ -549,7 +569,8 @@ export class TarpitEngine {
     };
 
     try {
-      const ttfbMs = canThrottle && this.config.baseTtfbMs > 0
+      // Never delay HEAD requests (eliminates HEAD/curl -I timing oracle)
+      const ttfbMs = canThrottle && upperMethod !== 'HEAD' && this.config.baseTtfbMs > 0
         ? Math.floor(this.config.baseTtfbMs * depthMultiplier * (0.7 + Math.random() * 0.6))
         : 0;
       const chunkDelayMs = canThrottle && upperMethod !== 'HEAD' && this.config.dripDelayMs > 0
@@ -634,6 +655,22 @@ export class TarpitEngine {
         options.waitUntil(bgTasks);
       } else {
         void bgTasks;
+      }
+
+      // Fail closed with realistic 429 Too Many Requests when concurrency cap is exceeded (prevents instant-200 bypass/tell)
+      if (!canThrottle && upperMethod !== 'HEAD' && (this.config.baseTtfbMs > 0 || this.config.dripDelayMs > 0)) {
+        const limitHeaders = new Headers(this.config.mirrorHeaders);
+        limitHeaders.set('Content-Type', 'application/json; charset=utf-8');
+        limitHeaders.set('Retry-After', '5');
+        limitHeaders.set('Cache-Control', 'no-store');
+        return {
+          matched: true,
+          event,
+          response: new Response(JSON.stringify({ error: 'too_many_requests', retry_after: 5 }), {
+            status: 429,
+            headers: limitHeaders,
+          }),
+        };
       }
 
       // Apply realistic TTFB jitter before sending headers; release slot cleanly if aborted

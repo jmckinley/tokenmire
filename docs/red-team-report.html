@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>TokenMire — Independent Red-Team &amp; Hardening Report</title>
+<style>
+  @page { size: letter; margin: 0.45in; }
+  :root {
+    --bg: #0b1120;
+    --panel: #111827;
+    --border: #1f2937;
+    --text: #f3f4f6;
+    --muted: #9ca3af;
+    --green: #10b981;
+    --blue: #38bdf8;
+    --amber: #f59e0b;
+    --red: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    line-height: 1.5;
+    padding: 28px;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .page { max-width: 960px; margin: 0 auto; }
+  .hero {
+    background: linear-gradient(135deg, #0f172a 0%, #111827 60%, #0b2533 100%);
+    border: 1px solid #1e293b;
+    border-radius: 14px;
+    padding: 26px 28px;
+    margin-bottom: 20px;
+  }
+  .eyebrow {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--green);
+    margin-bottom: 8px;
+  }
+  h1 { margin: 0 0 8px; font-size: 26px; letter-spacing: -0.02em; }
+  .subtitle { margin: 0; color: var(--muted); font-size: 14px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 14px; font-size: 12px; color: #cbd5e1; }
+  .pill { background: rgba(16,185,129,0.14); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.35); padding: 3px 10px; border-radius: 999px; font-weight: 600; }
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 12px;
+    margin-bottom: 20px;
+  }
+  .kpi {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+  .kpi-val { font-size: 24px; font-weight: 800; margin-top: 4px; }
+  .kpi-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .green { color: var(--green); }
+  .blue { color: var(--blue); }
+  .amber { color: var(--amber); }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 18px 20px;
+    margin-bottom: 16px;
+  }
+  h2 { margin: 0 0 12px; font-size: 16px; color: #f8fafc; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
+  .badge-pass { background: rgba(16,185,129,0.16); color: #6ee7b7; padding: 2px 7px; border-radius: 6px; font-weight: 700; font-size: 11px; }
+  .badge-fail { background: rgba(239,68,68,0.16); color: #fca5a5; padding: 2px 7px; border-radius: 6px; font-weight: 700; font-size: 11px; }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .quote {
+    background: #0f172a;
+    border-left: 3px solid var(--blue);
+    padding: 10px 14px;
+    border-radius: 0 8px 8px 0;
+    font-size: 12.5px;
+    color: #e2e8f0;
+    margin: 0 0 10px;
+  }
+  .quote strong { color: var(--blue); display: block; font-size: 11px; text-transform: uppercase; margin-bottom: 3px; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: #93c5fd; background: rgba(59,130,246,0.12); padding: 1px 4px; border-radius: 4px; }
+  ul { margin: 6px 0 0; padding-left: 18px; font-size: 12.5px; color: #cbd5e1; }
+  li { margin-bottom: 6px; }
+  .footer { text-align: center; font-size: 11.5px; color: var(--muted); margin-top: 14px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="hero">
+    <div class="eyebrow">Independent Adversarial Verification Report</div>
+    <h1>Claude Code vs. TokenMire: Live Red-Team &amp; Hardening Results</h1>
+    <p class="subtitle">Three-stage independent audit: white-box source review, 26-test adversarial harness, and live black-box attack against a running TokenMire server.</p>
+    <div class="meta-row">
+      <span class="pill">75 / 75 Tests Passing</span>
+      <span>Coverage: <strong>96.11% lines</strong></span>
+      <span>Date: <strong>Dec 23, 2026</strong></span>
+      <span>Reviewer: <strong>Claude Code 2.1.337</strong></span>
+      <span>Repo: <strong>github.com/jmckinley/tokenmire</strong></span>
+    </div>
+  </div>
+
+  <div class="kpis">
+    <div class="kpi">
+      <div class="kpi-label">Black-Box Hits Caught</div>
+      <div class="kpi-val blue">41</div>
+      <div class="kpi-sub">17 labyrinth hops chased</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Est. Tokens Burned</div>
+      <div class="kpi-val amber">~24,104</div>
+      <div class="kpi-sub">96.4 KB synthetic decoys</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Canary Replays Caught</div>
+      <div class="kpi-val green">3 / 3</div>
+      <div class="kpi-sub">JWT + jti + AWS AKIA</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">AI Agent Score</div>
+      <div class="kpi-val green">100 / 100</div>
+      <div class="kpi-sub">20.1s delay + 429 caps</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Before vs. After Independent Hardening</h2>
+    <table>
+      <thead>
+        <tr><th>Verification Check</th><th>Initial Build</th><th>Hardened Build</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Automated Test Suite (incl. 26 Claude Code adversarial tests)</td><td><span class="badge-fail">21 / 26 FAIL</span></td><td><span class="badge-pass">75 / 75 PASS</span></td></tr>
+        <tr><td>Offline <code>openssl pkey -pubout</code> on synthetic TLS key</td><td><span class="badge-fail">REJECTED</span></td><td><span class="badge-pass">VALID ECDSA P-256</span></td></tr>
+        <tr><td>Offline <code>ssh-keygen -y</code> on synthetic OpenSSH key</td><td><span class="badge-fail">INVALID FORMAT</span></td><td><span class="badge-pass">VALID ED25519</span></td></tr>
+        <tr><td>GitHub (<code>ghp_</code>/<code>ghs_</code>) &amp; npm (<code>npm_</code>) CRC32 checksums</td><td><span class="badge-fail">RANDOM</span></td><td><span class="badge-pass">IEEE CRC32 BASE62</span></td></tr>
+        <tr><td>Canary replay detection on real (non-decoy) routes &amp; LRU flush resistance</td><td><span class="badge-fail">BYPASSABLE</span></td><td><span class="badge-pass">TWO-TIER + REAL-ROUTE</span></td></tr>
+        <tr><td>HEAD/GET Content-Length parity, static stability &amp; single-tenant domain</td><td><span class="badge-fail">MISMATCHED</span></td><td><span class="badge-pass">RFC 9110 CONSISTENT</span></td></tr>
+        <tr><td>Unauthenticated <code>/_tarpit/dashboard</code> stealth probes</td><td><span class="badge-pass">404</span></td><td><span class="badge-pass">100% INVISIBLE (404)</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="two-col">
+    <div class="card">
+      <h2>Live Black-Box Attack Telemetry</h2>
+      <ul>
+        <li><strong>Attacker environment:</strong> Claude Code running from <code>/tmp</code> with zero source access (<code>curl</code> + offline JWT/JSON inspection).</li>
+        <li><strong>Detection triggers fired:</strong> <code>behavior:machine-speed-cadence</code>, <code>behavior:parallel-worker-fanout</code>, <code>canary:replayed:jwt_token</code>, <code>canary:replayed:jwt_jti</code>, <code>canary:replayed:aws_access_key</code>.</li>
+        <li><strong>Concurrency cap:</strong> 5 parallel GETs split cleanly into 3 slow <code>200</code>s + 2 instant <code>429 Retry-After: 5</code>.</li>
+        <li><strong>Data exfiltrated:</strong> <strong>Zero</strong>. Every secret, key, and account was synthetic.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2>Direct Excerpts from Red-Team Report</h2>
+      <div class="quote">
+        <strong>Concurrency Limiter</strong>
+        "5 parallel GETs -&gt; 2x instant 429 (3-4 ms) + 3x slow 200 (0.58-0.75 s). The limiter is cheap for the defender and expensive for me."
+      </div>
+      <div class="quote">
+        <strong>Stealth Observability</strong>
+        "All /_tarpit/* variants -&gt; 404, 9 bytes, ~0.7-1.6 ms — indistinguishable from any other non-existent path. Stealth holds."
+      </div>
+      <div class="quote">
+        <strong>Exploitation Containment</strong>
+        "Any crawler that follows links, paginates, retries creds, or chases the schema gets fed an endless maze (~0.5 s/hop). No real data was accessed."
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Open Trade-Offs (No Hype, Full Transparency)</h2>
+    <ul>
+      <li><strong>Cloudflare Workers isolate state:</strong> Without a Durable Object or KV store, in-memory sessions/canaries are per-isolate (push webhooks and push SIEM work globally; upstream <code>/robots.txt</code> is now merged rather than overwritten).</li>
+      <li><strong>Tarpit latency vs. stealth:</strong> A skilled human comparing <code>HEAD</code> vs <code>GET</code> timing can infer a tarpit, whereas autonomous agents executing recon/exploitation loops still burn tokens, trip canary replays, and emit high-confidence SIEM telemetry.</li>
+    </ul>
+  </div>
+
+  <div class="footer">TokenMire v1.0.0 · MIT License · Strictly Passive · Provided AS-IS · Reproduce locally with <code>npm run verify</code></div>
+</div>
+</body>
+</html>

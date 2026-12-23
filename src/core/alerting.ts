@@ -186,10 +186,14 @@ export class SessionAndAlertManager {
   private readonly sessions = new Map<string, InternalSession>();
   private readonly maxSessions: number;
   private readonly fetchFn: typeof fetch;
+  private readonly maxAlertsPerMinute: number;
+  private alertWindowMinute = 0;
+  private alertsThisMinute = 0;
 
-  constructor(options?: { maxSessions?: number; fetchFn?: typeof fetch }) {
+  constructor(options?: { maxSessions?: number; fetchFn?: typeof fetch; maxAlertsPerMinute?: number }) {
     this.maxSessions = options?.maxSessions ?? 2000;
     this.fetchFn = options?.fetchFn ?? fetch;
+    this.maxAlertsPerMinute = options?.maxAlertsPerMinute ?? 30;
   }
 
   recordHit(params: {
@@ -352,6 +356,17 @@ export class SessionAndAlertManager {
     }
 
     const s = this.sessions.get(event.ip);
+    // Global outbound webhook rate limit (prevents distributed-IP alert storms)
+    const currentMin = Math.floor(nowMs / 60_000);
+    if (currentMin !== this.alertWindowMinute) {
+      this.alertWindowMinute = currentMin;
+      this.alertsThisMinute = 0;
+    }
+    if (this.alertsThisMinute >= this.maxAlertsPerMinute) {
+      return false;
+    }
+    this.alertsThisMinute += 1;
+
     const prevAlertAtMs = s?.lastAlertAtMs ?? 0;
     const prevAlertSeverityRank = s?.lastAlertSeverityRank ?? 0;
     const nextRank = Math.max(prevAlertSeverityRank, SEVERITY_RANK[event.severity]);
