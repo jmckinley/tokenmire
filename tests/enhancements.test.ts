@@ -2160,7 +2160,12 @@ describe('Stealth / KV-quota hardening', () => {
       assert.equal(check(slow, 'head_match_ttfb'), undefined);
 
       // The mode row itself must not promise wire speed either
-      for (const env of [slow, { ...slow, HEAD_MATCH_TTFB: 'true' }, { TARPIT_MODE: 'stealth', DRIP_DELAY_MS: '5' }]) {
+      const stealthSlowEnvs: Array<Record<string, string>> = [
+        slow,
+        { ...slow, HEAD_MATCH_TTFB: 'true' },
+        { TARPIT_MODE: 'stealth', DRIP_DELAY_MS: '5' },
+      ];
+      for (const env of stealthSlowEnvs) {
         const mode = check(env, 'tarpit_mode')!;
         assert.equal(mode.status, 'pass');
         assert.match(mode.message, /Silent Canary Mode/);
