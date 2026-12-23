@@ -1,6 +1,7 @@
 name = "tokenmire"
 main = "src/adapters/cloudflare.ts"
 compatibility_date = "2026-12-01"
+compatibility_flags = ["enable_request_signal"]
 
 [vars]
 # REQUIRED: Set TARPIT_SEED as an encrypted Worker secret (do NOT uncomment here if using `wrangler secret put`):

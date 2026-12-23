@@ -1,4 +1,4 @@
-import { INSECURE_DEFAULT_SEED } from './types.ts';
+import { isPlaceholderSeed, isValidHttpHeaderName } from './config.ts';
 
 export type CheckStatus = 'pass' | 'warn' | 'fail';
 
@@ -32,17 +32,26 @@ function isValidHttpUrl(val: string): boolean {
 export function parseEnvFile(content: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.trim();
+    let line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
+    if (line.startsWith('export ') || line.startsWith('export\t')) {
+      line = line.slice(6).trim();
+    }
     const eq = line.indexOf('=');
     if (eq <= 0) continue;
     const key = line.slice(0, eq).trim();
     let val = line.slice(eq + 1).trim();
     if (
-      (val.startsWith('"') && val.endsWith('"')) ||
-      (val.startsWith("'") && val.endsWith("'"))
+      (val.startsWith('"') && val.endsWith('"') && val.length >= 2) ||
+      (val.startsWith("'") && val.endsWith("'") && val.length >= 2)
     ) {
       val = val.slice(1, -1);
+    } else {
+      // Strip unquoted inline comments (preceded by whitespace)
+      const commentIdx = val.search(/\s+#/);
+      if (commentIdx >= 0) {
+        val = val.slice(0, commentIdx).trim();
+      }
     }
     out[key] = val;
   }
@@ -71,9 +80,9 @@ export function runConfigDoctor(
     });
   }
 
-  // 2. TARPIT_SEED strength
+  // 2. TARPIT_SEED strength (uses identical placeholder check as configFromEnv)
   const seed = env.TARPIT_SEED?.trim() ?? '';
-  if (!seed || seed === INSECURE_DEFAULT_SEED || seed.startsWith('replace-with-') || seed.startsWith('change-me-')) {
+  if (isPlaceholderSeed(seed)) {
     checks.push({
       id: 'tarpit_seed',
       status: 'fail',
@@ -227,7 +236,7 @@ export function runConfigDoctor(
     });
   }
 
-  // 8. MIRROR_HEADERS_JSON validation
+  // 8. MIRROR_HEADERS_JSON validation (including RFC 9110 header name syntax)
   const mirrorRaw = env.MIRROR_HEADERS_JSON?.trim() ?? '';
   if (mirrorRaw) {
     try {
@@ -235,7 +244,19 @@ export function runConfigDoctor(
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error('not an object');
       }
-      checks.push({ id: 'mirror_headers', status: 'pass', message: 'MIRROR_HEADERS_JSON is valid JSON.' });
+      const badNames = Object.entries(parsed).filter(
+        ([k, v]) => !isValidHttpHeaderName(k) || typeof v !== 'string' || /[\r\n]/.test(v),
+      );
+      if (badNames.length > 0) {
+        checks.push({
+          id: 'mirror_headers',
+          status: 'fail',
+          message: `MIRROR_HEADERS_JSON contains invalid HTTP header name/value (${badNames.map(([k]) => k).join(', ')}).`,
+          fix: 'Use valid RFC 9110 header names without spaces or control characters.',
+        });
+      } else {
+        checks.push({ id: 'mirror_headers', status: 'pass', message: 'MIRROR_HEADERS_JSON is valid JSON.' });
+      }
     } catch {
       checks.push({
         id: 'mirror_headers',

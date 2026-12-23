@@ -2,36 +2,49 @@ import { DEFAULT_CONFIG, INSECURE_DEFAULT_SEED } from './types.ts';
 import type { AiProvider, AlertFormat, SiemFormat, TarpitConfig, TrustedProxyMode } from './types.ts';
 import { generateEphemeralSeed } from './prng.ts';
 
+const VALID_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+export function isValidHttpHeaderName(name: string): boolean {
+  return VALID_HEADER_NAME_RE.test(name);
+}
+
 function parseNum(val: string | undefined, fallback: number): number {
-  if (val === undefined || val === '') return fallback;
-  const parsed = Number(val);
+  if (val === undefined || val.trim() === '') return fallback;
+  const parsed = Number(val.trim());
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
 function parseBool(val: string | undefined, fallback: boolean): boolean {
-  if (val === undefined || val === '') return fallback;
-  return val.toLowerCase() !== 'false' && val !== '0';
+  if (val === undefined || val.trim() === '') return fallback;
+  const norm = val.trim().toLowerCase();
+  if (norm === 'false' || norm === '0' || norm === 'off' || norm === 'no') return false;
+  if (norm === 'true' || norm === '1' || norm === 'on' || norm === 'yes') return true;
+  return fallback;
 }
 
 function parseProxyMode(val: string | undefined, fallback: TrustedProxyMode): TrustedProxyMode {
-  if (val === 'cloudflare' || val === 'xff' || val === 'none') return val;
+  const norm = val?.trim().toLowerCase();
+  if (norm === 'cloudflare' || norm === 'xff' || norm === 'none') return norm;
   return fallback;
 }
 
 function parseAlertFormat(val: string | undefined, fallback: AlertFormat): AlertFormat {
-  if (val === 'auto' || val === 'slack' || val === 'discord' || val === 'pagerduty' || val === 'generic') {
-    return val;
+  const norm = val?.trim().toLowerCase();
+  if (norm === 'auto' || norm === 'slack' || norm === 'discord' || norm === 'pagerduty' || norm === 'generic') {
+    return norm;
   }
   return fallback;
 }
 
 function parseAiProvider(val: string | undefined, fallback: AiProvider): AiProvider {
-  if (val === 'none' || val === 'gemini' || val === 'openai') return val;
+  const norm = val?.trim().toLowerCase();
+  if (norm === 'none' || norm === 'gemini' || norm === 'openai') return norm;
   return fallback;
 }
 
 function parseSiemFormat(val: string | undefined, fallback: SiemFormat): SiemFormat {
-  if (val === 'ndjson' || val === 'cef' || val === 'ecs' || val === 'ocsf') return val;
+  const norm = val?.trim().toLowerCase();
+  if (norm === 'ndjson' || norm === 'cef' || norm === 'ecs' || norm === 'ocsf') return norm;
   return fallback;
 }
 
@@ -42,9 +55,11 @@ function parseMirrorHeaders(raw: string | undefined): Record<string, string> | u
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       const out: Record<string, string> = {};
       for (const [k, v] of Object.entries(parsed)) {
-        if (typeof v === 'string') out[k] = v;
+        if (typeof v === 'string' && isValidHttpHeaderName(k) && !/[\r\n]/.test(v)) {
+          out[k] = v;
+        }
       }
-      return out;
+      return Object.keys(out).length > 0 ? out : undefined;
     }
   } catch {
     // ignore invalid JSON
@@ -52,11 +67,11 @@ function parseMirrorHeaders(raw: string | undefined): Record<string, string> | u
   return undefined;
 }
 
-function isPlaceholderSeed(seed: string): boolean {
-  const lower = seed.toLowerCase();
+export function isPlaceholderSeed(seed: string): boolean {
+  const lower = seed.trim().toLowerCase();
   return (
-    !seed ||
-    seed === INSECURE_DEFAULT_SEED ||
+    !lower ||
+    lower === INSECURE_DEFAULT_SEED ||
     lower.startsWith('replace-with-') ||
     lower.startsWith('change-me') ||
     lower.startsWith('your-secret')

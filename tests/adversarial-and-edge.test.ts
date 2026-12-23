@@ -316,12 +316,16 @@ describe('Security, DoS Hardening & Resource Bounds', () => {
 
   it('AI synthesizer enforces hourly budget cap, strips markdown fences, and falls back gracefully on errors', async () => {
     let calls = 0;
-    const mockFetch: typeof fetch = async () => {
+    const mockFetch: typeof fetch = async (_u, init) => {
       calls++;
       if (calls === 1) {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { messages?: Array<{ content?: string }> };
+        const sys = parsed.messages?.[0]?.content ?? '';
+        const hopMatch = sys.match(/next-hop references: (\/[^,\s]+)/);
+        const hop = hopMatch ? hopMatch[1]! : '/v1/sync';
         return new Response(
           JSON.stringify({
-            choices: [{ message: { content: '```env\nOPENAI_SYNTH=ok\n```' } }],
+            choices: [{ message: { content: `\`\`\`env\nOPENAI_SYNTH=ok\nNEXT_HOP=${hop}\n\`\`\`` } }],
           }),
           { status: 200 },
         );
@@ -336,11 +340,12 @@ describe('Security, DoS Hardening & Resource Bounds', () => {
       aiMaxCallsPerHour: 1,
     });
     const engine = new TarpitEngine(cfg, { fetchFn: mockFetch });
-    const decoys = engine.getCatalog().decoys.filter((d) => d.category === 'env_config');
+    const decoys = engine.getCatalog().decoys.filter((d) => d.category === 'env_config' && !d.path.endsWith('.json'));
 
     // Call 1: succeeds and strips markdown fences
     const r1 = await engine.handle(new Request(`https://example.test${decoys[0]!.path}`));
-    assert.equal(await r1.response!.text(), 'OPENAI_SYNTH=ok');
+    const b1 = await r1.response!.text();
+    assert.ok(b1.startsWith('OPENAI_SYNTH=ok\nNEXT_HOP=/'));
     assert.equal(calls, 1);
 
     // Call 2 (different path): exceeds aiMaxCallsPerHour=1 -> must NOT call API, seamlessly falls back locally!

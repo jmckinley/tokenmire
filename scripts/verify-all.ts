@@ -42,6 +42,7 @@ try {
     'tests/fuzz-and-property.test.ts',
     'tests/stress-and-soak.test.ts',
     'tests/standards-conformance.test.ts',
+    'tests/claude-independent-review.test.ts',
   ]);
 
   runStep('CLI Init (Non-Interactive)', 'node', [

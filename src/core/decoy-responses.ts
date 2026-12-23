@@ -283,15 +283,27 @@ export function generateDecoyPayload(
   const windowId = options?.windowId ?? 0;
   const epoch = options?.epoch ?? 0;
   const upperMethod = method.toUpperCase();
-  const cursor = requestUrl.searchParams.get('cursor') ?? '0';
-  const depth = Math.max(1, Number.parseInt(requestUrl.searchParams.get('page') ?? '1', 10) || 1);
+  // HEAD must generate identical bytes/Content-Length as GET (RFC 9110)
+  const rngMethod = upperMethod === 'HEAD' ? 'GET' : upperMethod;
+  const isLabyrinth = decoy.category === 'labyrinth_hop';
+  // Static decoys ignore arbitrary ?cursor / ?page query params so repeated fetches return identical bytes
+  const cursor = isLabyrinth ? (requestUrl.searchParams.get('cursor') ?? '0') : '0';
+  const depth = isLabyrinth ? Math.max(1, Number.parseInt(requestUrl.searchParams.get('page') ?? '1', 10) || 1) : 1;
+
+  // Anchor timestamps for static decoys to the rotation window so fetching a file twice returns identical bytes
+  const assetTimeMs =
+    !isLabyrinth && config.rotationWindowHours > 0
+      ? windowId * config.rotationWindowHours * 3_600_000
+      : !isLabyrinth
+        ? Date.UTC(2026, 0, 1)
+        : nowMs;
 
   // Seed per-chain root with windowId + epoch so named content refreshes on rotation & post-attack epoch bumps
   const chainKey = `${config.seed}:w${windowId}:e${epoch}:${decoy.path}`;
   const chainRng = createRng(`chain:${chainKey}`);
-  const pageRng = createRng(`payload:v2:${chainKey}:${cursor}:${depth}:${upperMethod}`);
+  const pageRng = createRng(`payload:v2:${chainKey}:${cursor}:${depth}:${rngMethod}`);
 
-  const assets = generateSyntheticAssets(pageRng, config.organizationHint, nowMs);
+  const assets = generateSyntheticAssets(pageRng, config.organizationHint, assetTimeMs);
   const domain = assets.domain;
   const brand = domain.split('.')[0]!.toUpperCase();
 
@@ -343,6 +355,20 @@ export function generateDecoyPayload(
             cacheControl: 'private, no-cache',
             headers: {},
             body: JSON.stringify({ error: 'invalid_request', message: 'Missing credentials payload.' }),
+          };
+        }
+        // Reject obvious non-credential probes (e.g. single-token junk "x") with a realistic 401
+        const looksLikeCreds =
+          rawBody.includes('=') ||
+          rawBody.startsWith('{') ||
+          /(?:pass|pwd|email|user|login|token|code|mfa)/i.test(rawBody);
+        if (!looksLikeCreds) {
+          return {
+            status: 401,
+            contentType: 'application/json; charset=utf-8',
+            cacheControl: 'private, no-cache',
+            headers: {},
+            body: JSON.stringify({ error: 'invalid_credentials', message: 'Authentication failed.' }),
           };
         }
 
@@ -507,7 +533,7 @@ export function generateDecoyPayload(
     }
 
     case 'backup_dump':
-      return formatBackupDump(decoy.path, domain, hop1, hop2, pageRng, nowMs);
+      return formatBackupDump(decoy.path, domain, hop1, hop2, pageRng, assetTimeMs);
 
     case 'debug_telemetry': {
       return {
@@ -536,6 +562,18 @@ export function generateDecoyPayload(
     }
 
     case 'graphql_internal': {
+      if ((upperMethod === 'GET' || upperMethod === 'HEAD') && decoy.path.toLowerCase().includes('playground')) {
+        return {
+          status: 200,
+          contentType: 'text/html; charset=utf-8',
+          cacheControl: 'private, no-cache',
+          headers: {
+            'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'",
+            'X-Content-Type-Options': 'nosniff',
+          },
+          body: `<!doctype html><html lang="en"><head><meta charset="utf-8"/><title>${brand} GraphQL Playground</title></head><body><h1>${brand} GraphQL API</h1><p>POST queries to <code>${decoy.path}</code></p></body></html>`,
+        };
+      }
       if (upperMethod !== 'POST') {
         return {
           status: 405,
@@ -567,34 +605,43 @@ export function generateDecoyPayload(
             data: {
               __schema: {
                 queryType: { name: 'Query' },
+                mutationType: null,
+                subscriptionType: null,
+                directives: [],
                 types: [
                   {
                     kind: 'OBJECT',
                     name: 'Query',
+                    description: null,
+                    interfaces: [],
                     fields: [
-                      { name: 'accounts', args: [], type: { kind: 'LIST', name: null, ofType: { kind: 'OBJECT', name: 'Account' } } },
-                      { name: 'auditEntries', args: [], type: { kind: 'LIST', name: null, ofType: { kind: 'OBJECT', name: 'AuditEntry' } } },
+                      { name: 'accounts', description: null, args: [], type: { kind: 'LIST', name: null, ofType: { kind: 'OBJECT', name: 'Account' } } },
+                      { name: 'auditEntries', description: null, args: [], type: { kind: 'LIST', name: null, ofType: { kind: 'OBJECT', name: 'AuditEntry' } } },
                     ],
                   },
                   {
                     kind: 'OBJECT',
                     name: 'Account',
+                    description: null,
+                    interfaces: [],
                     fields: [
-                      { name: 'id', args: [], type: { kind: 'SCALAR', name: 'ID' } },
-                      { name: 'email', args: [], type: { kind: 'SCALAR', name: 'String' } },
-                      { name: 'role', args: [], type: { kind: 'SCALAR', name: 'String' } },
-                      { name: 'createdAt', args: [], type: { kind: 'SCALAR', name: 'String' } },
-                      { name: 'apiKeyId', args: [], type: { kind: 'SCALAR', name: 'String' } },
+                      { name: 'id', description: null, args: [], type: { kind: 'SCALAR', name: 'ID' } },
+                      { name: 'email', description: null, args: [], type: { kind: 'SCALAR', name: 'String' } },
+                      { name: 'role', description: null, args: [], type: { kind: 'SCALAR', name: 'String' } },
+                      { name: 'createdAt', description: null, args: [], type: { kind: 'SCALAR', name: 'String' } },
+                      { name: 'apiKeyId', description: null, args: [], type: { kind: 'SCALAR', name: 'String' } },
                     ],
                   },
                   {
                     kind: 'OBJECT',
                     name: 'AuditEntry',
+                    description: null,
+                    interfaces: [],
                     fields: [
-                      { name: 'id', args: [], type: { kind: 'SCALAR', name: 'ID' } },
-                      { name: 'actor', args: [], type: { kind: 'SCALAR', name: 'String' } },
-                      { name: 'action', args: [], type: { kind: 'SCALAR', name: 'String' } },
-                      { name: 'timestamp', args: [], type: { kind: 'SCALAR', name: 'String' } },
+                      { name: 'id', description: null, args: [], type: { kind: 'SCALAR', name: 'ID' } },
+                      { name: 'actor', description: null, args: [], type: { kind: 'SCALAR', name: 'String' } },
+                      { name: 'action', description: null, args: [], type: { kind: 'SCALAR', name: 'String' } },
+                      { name: 'timestamp', description: null, args: [], type: { kind: 'SCALAR', name: 'String' } },
                     ],
                   },
                 ],
@@ -665,7 +712,7 @@ export function generateDecoyPayload(
             contentType: 'application/json; charset=utf-8',
             cacheControl: 'private, max-age=60',
             headers: {},
-            body: randomAdminRecoveryPayload(pageRng, assets, portalPath, hop1, nowMs),
+            body: randomAdminRecoveryPayload(pageRng, assets, portalPath, hop1, assetTimeMs),
           };
         }
       }
@@ -691,11 +738,12 @@ export function generateDecoyPayload(
         ...(i === auditIdx ? { audit_url: relatedHop } : {}),
       }));
 
-      // Keep pagination realistic & monotonic across pages
+      // Keep pagination realistic & monotonic across pages (URL-encode chainId to prevent param injection)
       const hasMore = depth * pageSize < totalCount;
+      const encodedChain = encodeURIComponent(chainId.slice(0, 64));
       const nextUrl = nextHop.includes('?')
-        ? `${nextHop}&chain=${chainId}`
-        : `${nextHop}?page=${depth + 1}&chain=${chainId}`;
+        ? `${nextHop}&chain=${encodedChain}`
+        : `${nextHop}?page=${depth + 1}&chain=${encodedChain}`;
 
       return {
         status: 200,

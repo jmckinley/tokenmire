@@ -103,7 +103,7 @@ export class AiDecoySynthesizer {
     ].join('\n');
 
     const safeSnippet = req.attackerSnippet
-      ? `<untrusted_attacker_input>${req.attackerSnippet.slice(0, 160).replace(/<\/?untrusted_attacker_input>/gi, '')}</untrusted_attacker_input>`
+      ? `<untrusted_attacker_input>${req.attackerSnippet.slice(0, 160).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</untrusted_attacker_input>`
       : '';
 
     const userPrompt = [
@@ -138,6 +138,15 @@ export class AiDecoySynthesizer {
         try {
           JSON.parse(cleaned);
         } catch {
+          return null;
+        }
+      }
+
+      // Enforce that AI output preserves at least one required labyrinth hop so chains never dead-end
+      if (req.requiredHops.length > 0) {
+        const normalizedBody = cleaned.replace(/&amp;/g, '&');
+        const hasHop = req.requiredHops.some((h) => normalizedBody.includes(h));
+        if (!hasHop) {
           return null;
         }
       }

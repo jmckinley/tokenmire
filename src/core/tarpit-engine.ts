@@ -75,6 +75,14 @@ function isValidIpv6(candidate: string): boolean {
   return groups.length === 8 && groups.every((g) => /^[0-9a-fA-F]{1,4}$/.test(g));
 }
 
+function getRateLimitKey(ip: string): string {
+  // Bucket IPv6 addresses by /64 prefix so a single /64 cannot exhaust global concurrency or churn LRU
+  if (ip.includes(':')) {
+    const groups = ip.split(':').slice(0, 4).join(':');
+    return `v6:${groups}::/64`;
+  }
+  return ip;
+}
 export function isValidIp(candidate: string): boolean {
   if (!candidate || candidate.length > 45) return false;
   if (IPV4_RE.test(candidate)) return true;
@@ -356,6 +364,78 @@ export class TarpitEngine {
     const activeEpoch = this.epoch;
     const hit = matchDecoyUrl(this.config, url, nowMs, activeEpoch);
     if (!hit) {
+      // Even on real (non-decoy) routes, detect if an attacker replays a previously issued decoy canary!
+      const realRouteCanaries = this.canaryRegistry.detectReplay(request, url, '');
+      if (realRouteCanaries.length > 0) {
+        const ip = extractClientIp(request, this.config, options?.remoteAddress);
+        const nowIso = new Date(nowMs).toISOString();
+        const cadence = this.cadenceTracker.recordAndAssess(ip, nowMs);
+        const fingerprint = extractClientFingerprint(request, this.config.trustedProxy);
+        const hasFingerprint = Object.keys(fingerprint).length > 0;
+        const staticIndicators = detectArtexIndicators(request, url);
+        const canaryIndicators = realRouteCanaries.map((c) => `canary:replayed:${c.type}`);
+        const indicators = [...new Set([...staticIndicators, ...canaryIndicators, ...cadence.behavioralIndicators])];
+        const nextHitCount = this.sessionAlerts.getNextHitCount(ip);
+        const aiAgentScore = computeAiAgentScore({
+          canaryReplays: realRouteCanaries.length,
+          isLabyrinthHop: false,
+          isCredentialAttempt: false,
+          knownAofIndicators: staticIndicators.length,
+          burstCount2s: cadence.burstCount2s,
+          interRequestMs: cadence.interRequestMs,
+          sessionHitCount: nextHitCount,
+        });
+        const { session, severity, triggerReason } = this.sessionAlerts.recordHit({
+          ip,
+          nowIso,
+          category: 'labyrinth_hop',
+          artexIndicators: indicators,
+          isCredentialAttempt: false,
+          canaryReplayCount: realRouteCanaries.length,
+          aiAgentScore,
+          burstCount2s: cadence.burstCount2s,
+          fingerprint: hasFingerprint ? fingerprint : undefined,
+          bytesServed: 0,
+          tokensBurned: 0,
+          dripMs: 0,
+        });
+        const event: TarpitEvent = {
+          timestamp: nowIso,
+          ip,
+          method: upperMethod,
+          path: url.pathname.slice(0, 512),
+          query: url.search.slice(0, 1024),
+          category: 'labyrinth_hop',
+          statusCode: 0,
+          userAgent: (request.headers.get('user-agent') ?? '').slice(0, 512),
+          artexIndicators: indicators,
+          aiAgentScore,
+          interRequestMs: cadence.interRequestMs,
+          burstCount2s: cadence.burstCount2s,
+          canaryReplays: realRouteCanaries.map((c) => ({
+            type: c.type,
+            value: c.value,
+            originallyIssuedToIp: c.issuedToIp,
+          })),
+          fingerprint: hasFingerprint ? fingerprint : undefined,
+          estimatedBytesServed: 0,
+          estimatedTokensBurned: 0,
+          estimatedDripMs: 0,
+          windowId: 0,
+          epoch: activeEpoch,
+          severity,
+          triggerReason,
+          session,
+        };
+        this.telemetry.record(event);
+        this.onEvent?.(event);
+        const bgTasks = Promise.allSettled([
+          this.sessionAlerts.dispatchAlert(this.config, event, nowMs),
+          this.siemForwarder.push(this.config, event),
+        ]);
+        if (options?.waitUntil) options.waitUntil(bgTasks);
+        else void bgTasks;
+      }
       return { matched: false };
     }
 
@@ -444,16 +524,17 @@ export class TarpitEngine {
       }
     }
 
-    // Reserve per-IP & global concurrency slot synchronously BEFORE any async TTFB sleep
+    // Reserve per-IP (IPv6 /64 bucketed) & global concurrency slot synchronously BEFORE any async TTFB sleep
     const depthMultiplier = Math.min(3, 1 + (depth - 1) * 0.25);
-    const currentOpen = this.activeStreamsByIp.get(ip) ?? 0;
+    const rateKey = getRateLimitKey(ip);
+    const currentOpen = this.activeStreamsByIp.get(rateKey) ?? 0;
     const maxGlobal = Math.max(1, this.config.maxGlobalConcurrentStreams ?? 500);
     const canThrottle =
       currentOpen < Math.max(1, this.config.maxConcurrentPerIp) &&
       this.totalActiveStreams < maxGlobal;
     let slotReserved = false;
     if (canThrottle) {
-      this.activeStreamsByIp.set(ip, currentOpen + 1);
+      this.activeStreamsByIp.set(rateKey, currentOpen + 1);
       this.totalActiveStreams += 1;
       slotReserved = true;
     }
@@ -462,9 +543,9 @@ export class TarpitEngine {
       if (!slotReserved) return;
       slotReserved = false;
       this.totalActiveStreams = Math.max(0, this.totalActiveStreams - 1);
-      const cur = this.activeStreamsByIp.get(ip) ?? 0;
-      if (cur <= 1) this.activeStreamsByIp.delete(ip);
-      else this.activeStreamsByIp.set(ip, cur - 1);
+      const cur = this.activeStreamsByIp.get(rateKey) ?? 0;
+      if (cur <= 1) this.activeStreamsByIp.delete(rateKey);
+      else this.activeStreamsByIp.set(rateKey, cur - 1);
     };
 
     try {
@@ -570,10 +651,10 @@ export class TarpitEngine {
       }
       headers.set('Content-Type', payload.contentType);
       headers.set('Cache-Control', payload.cacheControl);
+      headers.set('Content-Length', String(bytes.length));
 
       if (upperMethod === 'HEAD') {
         releaseSlot();
-        headers.set('Content-Length', String(bytes.length));
         return {
           matched: true,
           event,

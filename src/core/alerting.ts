@@ -115,7 +115,7 @@ export function formatAlertPayload(
           elements: [
             {
               type: 'mrkdwn',
-              text: `Zero-FP decoy trap • Recommended action: inspect/block \`${safeIp}\` at your WAF or let it keep burning tokens.`,
+              text: `High-signal decoy trap • Recommended action: inspect/block \`${safeIp}\` at your WAF or let it keep burning tokens.`,
             },
           ],
         },

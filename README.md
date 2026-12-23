@@ -55,7 +55,7 @@ Open the printed dashboard URL (`http://localhost:8787/_tarpit/dashboard?token=.
 ## Deployment & Integration Guides
 
 See **[docs/SETUP.md](./docs/SETUP.md)** for copy-paste guides covering:
-* Cloudflare Workers (in front of an existing site)
+* Cloudflare Workers (in front of an existing site — note: in-memory session/canary/telemetry state is per-isolate on Workers; push webhooks and push SIEM work globally, while pull dashboard/canary feeds reflect the hit isolate; Durable Objects/KV backing is tracked in [CONTRIBUTING.md](./CONTRIBUTING.md))
 * Express / Node.js middleware (skips non-decoy routes before touching request bodies)
 * Docker Compose & Nginx sidecar (`ghcr.io/jmckinley/tokenmire:latest`)
 * Slack, Discord, and PagerDuty webhooks

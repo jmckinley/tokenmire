@@ -1,5 +1,5 @@
 import type { AlertSeverity, AttackerSessionSummary, CanaryArtifact, SiemFormat, TarpitConfig, TarpitEvent } from './types.ts';
-import { createRng, randHex } from './prng.ts';
+import { createRng, hashString, randHex } from './prng.ts';
 
 export type { SiemFormat };
 
@@ -62,7 +62,7 @@ export function formatEcsEvent(event: TarpitEvent): Record<string, unknown> {
     event: {
       kind: 'alert',
       category: ['intrusion_detection', 'web'],
-      type: ['indicator', 'access'],
+      type: ['access'],
       action: event.triggerReason,
       severity: event.severity === 'critical' ? 90 : event.severity === 'high' ? 70 : 40,
       risk_score: event.severity === 'critical' ? 95 : event.severity === 'high' ? 75 : 50,
@@ -76,7 +76,7 @@ export function formatEcsEvent(event: TarpitEvent): Record<string, unknown> {
     url: { path: event.path, query: event.query.replace(/^\?/, '') },
     user_agent: { original: event.userAgent },
     threat: {
-      framework: 'ARTEX / Agentic Offensive Framework',
+      framework: 'MITRE ATT&CK',
       indicator: {
         ...(hasIp ? { type: ipType, ip: event.ip } : {}),
         description: event.artexIndicators.join(', ') || 'Polymorphic decoy path hit',
@@ -148,7 +148,7 @@ export function formatOcsfEvent(event: TarpitEvent): Record<string, unknown> {
     confidence_score: event.aiAgentScore,
     message: `Autonomous agent trapped in TokenMire (${event.triggerReason}): ${event.ip} -> ${event.method} ${event.path}`,
     finding_info: {
-      uid: `tokenmire:${event.ip}:${Date.parse(event.timestamp)}`,
+      uid: `tokenmire:${event.ip}:${Date.parse(event.timestamp)}:${hashString(`${event.method}:${event.path}:${event.query}:${event.session.hitCount}:${event.category}`).toString(16)}`,
       title: `TokenMire Trap Hit (${event.category})`,
       types: [event.triggerReason, ...event.artexIndicators],
       analytic: {

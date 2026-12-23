@@ -8,22 +8,35 @@ import type { CanaryArtifact, CanaryType, ClientFingerprint, TrustedProxyMode } 
  * issued canary in a subsequent request—even from a different IP—we detect it immediately.
  */
 export class CanaryRegistry {
-  private readonly byValue = new Map<string, CanaryArtifact>();
+  // Separate high-value credentials (JWTs, cookies, passwords, tokens) from high-volume labyrinth AKIA keys
+  // so crawling labyrinth pages can never evict stolen admin JWTs or recovery codes.
+  private readonly highValueByValue = new Map<string, CanaryArtifact>();
+  private readonly bulkByValue = new Map<string, CanaryArtifact>();
   private readonly maxEntries: number;
 
   constructor(maxEntries = 2000) {
     this.maxEntries = maxEntries;
   }
 
+  private get size(): number {
+    return this.highValueByValue.size + this.bulkByValue.size;
+  }
+
   register(artifact: CanaryArtifact): void {
     if (!artifact.value || artifact.value.length < 8) return;
-    if (this.byValue.has(artifact.value)) {
-      this.byValue.delete(artifact.value);
-    } else if (this.byValue.size >= this.maxEntries) {
-      const oldest = this.byValue.keys().next().value;
-      if (oldest) this.byValue.delete(oldest);
+    const targetMap = artifact.type === 'aws_access_key' ? this.bulkByValue : this.highValueByValue;
+    const existing = targetMap.get(artifact.value);
+    if (existing) {
+      // Refresh LRU position while preserving original issuer attribution
+      targetMap.delete(artifact.value);
+      targetMap.set(artifact.value, existing);
+      return;
     }
-    this.byValue.set(artifact.value, artifact);
+    if (targetMap.size >= this.maxEntries) {
+      const oldest = targetMap.keys().next().value;
+      if (oldest) targetMap.delete(oldest);
+    }
+    targetMap.set(artifact.value, artifact);
   }
 
   /**
@@ -31,7 +44,7 @@ export class CanaryRegistry {
    * for any previously issued canary token or decoded JWT jti using O(1) lookups.
    */
   detectReplay(request: Request, url: URL, bodyText: string): CanaryArtifact[] {
-    if (this.byValue.size === 0) return [];
+    if (this.size === 0) return [];
 
     const cap = (s: string | null | undefined, max = 4096) => (s ? s.slice(0, max) : '');
     const auth = cap(request.headers.get('authorization'));
@@ -84,7 +97,7 @@ export class CanaryRegistry {
       for (const m of haystack.matchAll(pat)) {
         const token = m[0]!;
         if (seen.has(token)) continue;
-        const artifact = this.byValue.get(token);
+        const artifact = this.highValueByValue.get(token) ?? this.bulkByValue.get(token);
         if (artifact) {
           seen.add(token);
           hits.push(artifact);
@@ -95,7 +108,7 @@ export class CanaryRegistry {
   }
 
   list(limit = 500): CanaryArtifact[] {
-    const all = [...this.byValue.values()];
+    const all = [...this.bulkByValue.values(), ...this.highValueByValue.values()];
     return all.slice(-Math.max(1, Math.min(limit, this.maxEntries))).reverse();
   }
 }
@@ -222,34 +235,37 @@ export function extractCanariesFromPayload(
     out.push({ type, value, issuedToIp: meta.ip, issuedPath: meta.path, issuedAt: meta.issuedAt });
   };
 
+  // Strip attacker-reflected query parameter (e.g. chain=...) so callers cannot poison the canary registry
+  const scanBody = body.replace(/([?&]chain=)[^&\s"']+/g, '$1');
+
   // AWS Access Key IDs (AKIA + 16 Base32)
-  for (const m of body.matchAll(/\b(AKIA[A-Z2-7]{16})\b/g)) {
+  for (const m of scanBody.matchAll(/\b(AKIA[A-Z2-7]{16})\b/g)) {
     add('aws_access_key', m[1]!);
   }
 
   // Provider API secrets (Stripe, GitHub ghs_, Vault, OpenAI, Slack, SendGrid)
-  for (const m of body.matchAll(/\b((?:sk_live_|ghs_|hvs\.|sk-proj-|xoxb-|SG\.)[A-Za-z0-9._-]{16,})\b/g)) {
+  for (const m of scanBody.matchAll(/\b((?:sk_live_|ghs_|hvs\.|sk-proj-|xoxb-|SG\.)[A-Za-z0-9._-]{16,})\b/g)) {
     add('api_secret', m[1]!);
   }
 
   // Git deploy tokens (ghp_...) and npm registry tokens (npm_...)
-  for (const m of body.matchAll(/\b(ghp_[A-Za-z0-9]{24,})\b/g)) {
+  for (const m of scanBody.matchAll(/\b(ghp_[A-Za-z0-9]{24,})\b/g)) {
     add('git_token', m[1]!);
   }
-  for (const m of body.matchAll(/\b(npm_[A-Za-z0-9]{24,})\b/g)) {
+  for (const m of scanBody.matchAll(/\b(npm_[A-Za-z0-9]{24,})\b/g)) {
     add('npm_token', m[1]!);
   }
 
   // Synthetic seed admin passwords & MFA recovery codes
-  for (const m of body.matchAll(/\b(TmpAdm![A-Za-z0-9]{8,})\b/g)) {
+  for (const m of scanBody.matchAll(/\b(TmpAdm![A-Za-z0-9]{8,})\b/g)) {
     add('seed_password', m[1]!);
   }
-  for (const m of body.matchAll(/\b(rec-\d{4}-\d{4})\b/g)) {
+  for (const m of scanBody.matchAll(/\b(rec-\d{4}-\d{4})\b/g)) {
     add('recovery_code', m[1]!);
   }
 
   // JWT tokens -> register both the full JWT and its decoded jti claim
-  for (const m of body.matchAll(/\b(eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,})\b/g)) {
+  for (const m of scanBody.matchAll(/\b(eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,})\b/g)) {
     const token = m[1]!;
     add('jwt_token', token);
     try {

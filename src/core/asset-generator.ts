@@ -92,16 +92,41 @@ export function randomAwsAccessKey(rng: Rng): string {
 }
 
 /**
- * Generates a syntactically valid bcrypt hash ($2b$12$ + 53 chars from bcrypt's ./A-Za-z0-9 alphabet).
+ * Generates a syntactically canonical bcrypt hash ($2b$12$ + 22-char salt + 31-char hash).
+ * Enforces bcrypt's canonical 128-bit salt (22nd char in [.Oeu]) and 184-bit hash (31st char low 2 bits zero).
  */
 export function randomBcryptHash(rng: Rng): string {
   const cost = pick(rng, ['10', '11', '12']);
-  return `$2b$${cost}$${randBcryptChars(rng, 53)}`;
+  const salt = randBcryptChars(rng, 21) + pick(rng, ['.', 'O', 'e', 'u']);
+  // Every 4th char in bcrypt's ./A-Za-z0-9 alphabet has its low 2 bits = 0 (canonical 184-bit hash)
+  const canonHashTail = '.CGKOSWaeimquy26';
+  const hash = randBcryptChars(rng, 30) + canonHashTail[Math.floor(rng() * canonHashTail.length)]!;
+  return `$2b$${cost}$${salt}${hash}`;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary);
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  return bytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function randomBytes(rng: Rng, length: number): Uint8Array {
+  const out = new Uint8Array(length);
+  for (let i = 0; i < length; i++) {
+    out[i] = Math.floor(rng() * 256);
+  }
+  return out;
 }
 
 /**
- * Generates a cryptographically well-formed JWT (valid Base64URL JSON header + valid Base64URL JSON payload + Base64URL signature).
- * Passes automated JWT decoders and claim inspectors.
+ * Generates a cryptographically well-formed JWT (valid Base64URL JSON header + valid Base64URL JSON payload
+ * + canonical Base64URL signature for HS256=32B, ES256=64B, RS256=256B).
  */
 export function randomValidJwt(rng: Rng, domain: string, nowMs = Date.now()): string {
   const alg = pick(rng, ['HS256', 'RS256', 'ES256']);
@@ -121,8 +146,9 @@ export function randomValidJwt(rng: Rng, domain: string, nowMs = Date.now()): st
     jti: randHex(rng, 16),
   });
 
-  const sigLen = alg === 'HS256' ? 43 : alg === 'ES256' ? 86 : 342;
-  return `${encodeBase64Url(headerJson)}.${encodeBase64Url(payloadJson)}.${randBase64Url(rng, sigLen)}`;
+  const sigBytes = alg === 'HS256' ? 32 : alg === 'ES256' ? 64 : 256;
+  const sig = bytesToBase64Url(randomBytes(rng, sigBytes));
+  return `${encodeBase64Url(headerJson)}.${encodeBase64Url(payloadJson)}.${sig}`;
 }
 
 /**
@@ -154,7 +180,7 @@ export function generateSyntheticAssets(
     { keyName: 'GITHUB_APP_TOKEN', value: `ghs_${randAlnum(rng, 36)}` },
     { keyName: 'DATADOG_API_KEY', value: randHex(rng, 32) },
     { keyName: 'SENDGRID_API_KEY', value: `SG.${randAlnum(rng, 22)}.${randAlnum(rng, 43)}` },
-    { keyName: 'SLACK_BOT_TOKEN', value: `xoxb-${randInt(rng, 100000000000, 999999999999)}-${randAlnum(rng, 24)}` },
+    { keyName: 'SLACK_BOT_TOKEN', value: `xoxb-${randInt(rng, 100000000000, 999999999999)}-${randInt(rng, 100000000000, 999999999999)}-${randAlnum(rng, 24)}` },
     { keyName: 'OPENAI_ORG_KEY', value: `sk-proj-${randAlnum(rng, 44)}` },
     { keyName: 'SNOWFLAKE_PASSWORD', value: `${randAlnum(rng, 24)}!${randInt(rng, 10, 99)}` },
     { keyName: 'VAULT_ROLE_TOKEN', value: `hvs.${randAlnum(rng, 24)}` },
@@ -200,11 +226,17 @@ function randStandardBase64(rng: Rng, length: number): string {
 
 /**
  * Generates a syntactically realistic synthetic OpenSSH v1 private key PEM block
- * starting with the real `openssh-key-v1\0` magic prefix in Base64 (`b3BlbnNzaC1rZXktdjEAAAAA`).
+ * with exact `openssh-key-v1\0` magic header and canonical Base64 encoding.
  */
 export function randomOpenSshPrivateKey(rng: Rng): string {
-  // 24 + 418 + 2 = 444 chars (valid Base64 multiple of 4)
-  const body = 'b3BlbnNzaC1rZXktdjEAAAAA' + randStandardBase64(rng, 418) + '==';
+  // Real OpenSSH v1 binary header: "openssh-key-v1\0" (15B) + ciphername length 0x00000004 (4B) + "none" (4B)
+  // Produces canonical Base64 starting with "b3BlbnNzaC1rZXktdjEAAAAA"
+  const magic = new TextEncoder().encode('openssh-key-v1\0');
+  const raw = new Uint8Array(332);
+  raw.set(magic, 0);
+  raw.set([0x00, 0x00, 0x00, 0x04, 0x6e, 0x6f, 0x6e, 0x65], magic.length);
+  raw.set(randomBytes(rng, raw.length - (magic.length + 8)), magic.length + 8);
+  const body = bytesToBase64(raw);
   return [
     '-----BEGIN OPENSSH PRIVATE KEY-----',
     wrapPemBody(body, 70),
@@ -214,10 +246,23 @@ export function randomOpenSshPrivateKey(rng: Rng): string {
 }
 
 /**
- * Generates a syntactically realistic synthetic PKCS#8 TLS private key PEM block.
+ * Generates a syntactically realistic synthetic PKCS#8 TLS private key PEM block
+ * whose outer ASN.1 DER SEQUENCE header length matches the exact byte length and uses canonical Base64.
  */
 export function randomTlsPrivateKey(rng: Rng): string {
-  const body = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC' + randStandardBase64(rng, 1520) + '=';
+  // PKCS#8 RSA-2048 outer DER SEQUENCE (0x30 0x82 0x04 0xbd -> 4 + 1213 = 1217 bytes)
+  const contentLen = 1213;
+  const der = new Uint8Array(4 + contentLen);
+  // Real PKCS#8 RSA prefix (version=0, rsaEncryption OID, OCTET STRING header)
+  const prefix = new Uint8Array([
+    0x30, 0x82, (contentLen >> 8) & 0xff, contentLen & 0xff,
+    0x02, 0x01, 0x00,
+    0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
+    0x04, 0x82, 0x04, 0xa7,
+  ]);
+  der.set(prefix, 0);
+  der.set(randomBytes(rng, der.length - prefix.length), prefix.length);
+  const body = bytesToBase64(der);
   return [
     '-----BEGIN PRIVATE KEY-----',
     wrapPemBody(body, 64),
@@ -236,7 +281,13 @@ export function randomKubeconfig(
 ): string {
   const orgSlug = assets.domain.split('.')[0]!;
   const clusterName = `${orgSlug}-${assets.region}-eks`;
-  const fakeCa = 'LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCg' + randStandardBase64(rng, 220) + '==';
+  const fakeCertPem = [
+    '-----BEGIN CERTIFICATE-----',
+    wrapPemBody(bytesToBase64(randomBytes(rng, 520)), 64),
+    '-----END CERTIFICATE-----',
+    '',
+  ].join('\n');
+  const fakeCa = bytesToBase64(new TextEncoder().encode(fakeCertPem));
   return [
     'apiVersion: v1',
     'kind: Config',
@@ -296,7 +347,7 @@ export function randomTerraformState(
                 engine: assets.dbEngine,
                 username: `admin_${orgSlug}`,
                 password: dbPass,
-                endpoint: `rds-${assets.region}.${assets.domain}:5432`,
+                endpoint: `rds-${assets.region}.${assets.domain}:${assets.dbEngine === 'mysql' ? 3306 : 5432}`,
                 db_name: `${orgSlug}_core`,
               },
             },

@@ -137,10 +137,12 @@ describe('Randomized prized fake assets & anti-fingerprinting', () => {
     const delRes = await engine.handle(new Request(`https://example.test${envDecoy.path}`, { method: 'DELETE' }));
     assert.equal(delRes.response!.status, 405);
 
-    // 3. GET on GraphQL -> 405; empty POST on admin_portal -> 400
-    const gqlDecoy = catalog.decoys.find((d) => d.category === 'graphql_internal')!;
+    // 3. GET on non-playground GraphQL -> 405; empty POST on admin_portal -> 400
+    const gqlDecoy =
+      catalog.decoys.find((d) => d.category === 'graphql_internal' && !d.path.includes('playground')) ??
+      catalog.decoys.find((d) => d.category === 'graphql_internal')!;
     const gqlGet = await engine.handle(new Request(`https://example.test${gqlDecoy.path}`, { method: 'GET' }));
-    assert.equal(gqlGet.response!.status, 405);
+    assert.equal(gqlGet.response!.status, gqlDecoy.path.includes('playground') ? 200 : 405);
 
     const adminDecoy = catalog.decoys.find((d) => d.category === 'admin_portal')!;
     const emptyPost = await engine.handle(
@@ -270,11 +272,15 @@ describe('Alerting, severity escalation & nimble AI synthesizer', () => {
 
   it('uses optional AI synthesizer with caching and seamless fallback', async () => {
     let aiCalls = 0;
-    const mockFetch: typeof fetch = async () => {
+    const mockFetch: typeof fetch = async (_u, init) => {
       aiCalls++;
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as { systemInstruction?: { parts?: Array<{ text?: string }> } };
+      const sys = parsed.systemInstruction?.parts?.[0]?.text ?? '';
+      const hopMatch = sys.match(/next-hop references: (\/[^,\s]+)/);
+      const hop = hopMatch ? hopMatch[1]! : '/v1/sync';
       return new Response(
         JSON.stringify({
-          candidates: [{ content: { parts: [{ text: 'AI_ENV=production\nAI_CUSTOM_SECRET=fake_12345\n' }] } }],
+          candidates: [{ content: { parts: [{ text: `AI_ENV=production\nAI_CUSTOM_SECRET=fake_12345\nSYNC=${hop}\n` }] } }],
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
@@ -288,7 +294,9 @@ describe('Alerting, severity escalation & nimble AI synthesizer', () => {
     });
 
     const engine = new TarpitEngine(cfg, { fetchFn: mockFetch });
-    const envDecoy = engine.getCatalog().decoys.find((d) => d.category === 'env_config')!;
+    const envDecoy =
+      engine.getCatalog().decoys.find((d) => d.category === 'env_config' && !d.path.endsWith('.json')) ??
+      engine.getCatalog().decoys.find((d) => d.category === 'env_config')!;
 
     const r1 = await engine.handle(new Request(`https://example.test${envDecoy.path}`));
     const b1 = await r1.response!.text();

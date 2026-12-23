@@ -98,12 +98,14 @@ const CATALOG_CACHE = new Map<string, DecoyCatalog>();
 const MAX_CACHE_ENTRIES = 64;
 
 function sanitizeSegment(input: string): string {
-  return input.toLowerCase().replace(/[^a-z0-9._-]/g, '-').replace(/-+/g, '-');
+  const cleaned = input.toLowerCase().replace(/[^a-z0-9._-]/g, '-').replace(/-+/g, '-').replace(/^\.+|\.+$/g, '');
+  return cleaned;
 }
 
 function getOrgPrefix(rng: Rng, orgHint?: string): string {
   if (orgHint && orgHint.trim().length > 0 && rng() < 0.65) {
-    return sanitizeSegment(orgHint.trim());
+    const seg = sanitizeSegment(orgHint.trim());
+    if (seg.length > 0) return seg;
   }
   return pick(rng, SERVICES);
 }

@@ -19,6 +19,8 @@ function loadDotEnvIfPresent(envPath = path.resolve(process.cwd(), '.env')): Rec
   }
 }
 
+const BOOLEAN_FLAGS = new Set(['non-interactive', 'send', 'force']);
+
 function parseArgs(argv: string[]): { cmd: string; flags: Record<string, string> } {
   const cmd = argv[0] ?? 'help';
   const flags: Record<string, string> = {};
@@ -26,13 +28,16 @@ function parseArgs(argv: string[]): { cmd: string; flags: Record<string, string>
     const arg = argv[i]!;
     if (arg.startsWith('--')) {
       const key = arg.slice(2);
+      if (BOOLEAN_FLAGS.has(key)) {
+        flags[key] = 'true';
+        continue;
+      }
       const next = argv[i + 1];
       if (next && !next.startsWith('--')) {
         flags[key] = next;
         i++;
-      } else {
-        flags[key] = 'true';
       }
+      // Value flags without a following value are ignored rather than coerced to "true"
     }
   }
   return { cmd, flags };
@@ -109,6 +114,7 @@ async function runInit(flags: Record<string, string>): Promise<void> {
   ];
 
   fs.writeFileSync(outPath, lines.join('\n'), { mode: 0o600 });
+  fs.chmodSync(outPath, 0o600);
   console.log(`\nWrote secure config (mode 0600) to ${outPath}`);
   console.log(`  TARPIT_SEED:     ${seed.slice(0, 8)}... (${seed.length} chars)`);
   console.log(`  DASHBOARD_TOKEN: ${dashboardToken.slice(0, 8)}... (${dashboardToken.length} chars)`);
@@ -158,7 +164,7 @@ if (cmd === 'init') {
   });
 
   const catalog = buildDecoyCatalog(config);
-  console.log(`Seed: ${config.seed} | Window: ${catalog.windowId} | Total Decoys: ${catalog.decoys.length}`);
+  console.log(`Seed: ${config.seed.slice(0, 8)}... (${config.seed.length} chars) | Window: ${catalog.windowId} | Total Decoys: ${catalog.decoys.length}`);
   console.log('');
   for (const d of catalog.decoys) {
     const tag = d.advertisedInRobots ? '[robots]' : '        ';
