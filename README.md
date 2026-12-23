@@ -42,10 +42,10 @@ Open the printed dashboard URL (`http://localhost:8787/_tarpit/dashboard?token=.
    * **Infra & CI/CD Secrets:** Terraform v4 `.tfstate` (RDS + IAM + S3), `.git/config` (`ghp_` tokens), `.npmrc` (`npm_` tokens), and `.env`/YAML/TOML/INI configs.
    * **Accounts, Dumps & Recovery:** Seed admin passwords and 8-digit MFA recovery codes linked to live decoy login portals, SQL/CSV/JSONL dumps (with real `.gz` streams), bcrypt hashes, OpenAPI/GraphQL schemas, and `405`/`400` responses for bad methods—no bespoke `X-*` tarpit headers.
 3. **Optional AI Decoy Synthesis**
-   * Off by default (`AI_PROVIDER=none`, \$0 API cost). Optionally connect `gemini` (`gemini-2.5-flash-lite`) or `openai` (OpenAI, Groq, OpenRouter, or local Ollama) with caching and a strict `AI_MAX_CALLS_PER_HOUR` cap.
+   * Off by default (`AI_PROVIDER=none`, $0 API cost). Optionally connect `gemini` (`gemini-2.5-flash-lite`) or `openai` (OpenAI, Groq, OpenRouter, or local Ollama) with caching and a strict `AI_MAX_CALLS_PER_HOUR` cap.
 4. **Closed-Loop Canary Replay & Behavioral Signals**
    * Tracks issued fake AWS keys, JWT `jti`s, API secrets, and session cookies. Replaying any issued canary (even from a rotated IP) escalates immediately to `CRITICAL`.
-   * Computes an `aiAgentScore` (0-100) from canary replays, labyrinth depth, parallel worker bursts ($\ge 3$ hits in 2s), and fast inter-request cadence ($\le 1\text{s}$), and logs Cloudflare `JA4`/`JA3` and ASN when available.
+   * Computes an `aiAgentScore` (0-100) from canary replays, labyrinth depth, parallel worker bursts (>= 3 hits in 2s), and fast inter-request cadence (<= 1s), and logs Cloudflare `JA4`/`JA3` and ASN when available.
 5. **Escalating Alerts, Stealth Dashboard & 7 SIEM Feeds**
    * Formats **Slack Block Kit**, **Discord Embeds**, **PagerDuty Events v2**, and generic JSON (`medium` -> `high` -> `critical`, bypassing cooldowns on escalation).
    * Pull and push feeds: **CEF**, **ECS**, **OCSF v1.3** (AWS Security Lake), **STIX 2.1**, **NDJSON**, **Canary Watchlists** (CloudTrail KQL/Splunk queries), and **WAF IP Blocklists (IOC)**.
@@ -69,7 +69,8 @@ See **[docs/SETUP.md](./docs/SETUP.md)** for copy-paste guides covering:
 npm run init                                     # Interactive setup wizard -> writes 0600 .env
 npm run doctor                                   # Preflight config validator (pass/warn/fail)
 npm run dev                                      # Start local server (auto-loads .env)
-npm run test:coverage                            # Run 27 tests with V8 coverage thresholds
+npm run verify                                   # Full verification harness (49 tests, >=90% V8 coverage, CLI init/doctor)
+npm run test:coverage                            # Run 49 tests with V8 coverage thresholds
 node src/cli.ts paths --seed <seed> --org acme   # Preview polymorphic decoy catalog
 node src/cli.ts test-alert --format slack        # Preview or send a test alert (--webhook <url> --send)
 node scripts/demo-attack.ts http://localhost:8787 # Simulate an automated agent loop

@@ -72,7 +72,8 @@ describe('Code Audit Security, Performance, Logic & Data Standards Regressions',
     const adminDecoy = engine.getCatalog().decoys.find((d) => d.category === 'admin_portal')!;
 
     // Simulate POST where req emits 'close' right after body EOF (Node 16+ behavior)
-    const req = new PassThrough() as unknown as http.IncomingMessage;
+    const reqStream = new PassThrough();
+    const req = reqStream as unknown as http.IncomingMessage;
     req.method = 'POST';
     req.url = adminDecoy.path;
     req.headers = { host: 'user:pass@evil.example', 'content-type': 'application/json' };
@@ -89,7 +90,7 @@ describe('Code Audit Security, Performance, Logic & Data Standards Regressions',
     res.on('data', (c: Buffer) => chunks.push(c));
 
     const p = mw(req, res);
-    req.end(JSON.stringify({ email: 'admin@corp.io', password: 'test' }));
+    reqStream.end(JSON.stringify({ email: 'admin@corp.io', password: 'test' }));
     await p;
 
     assert.equal(res.statusCode, 200, 'POST decoy under TTFB must return 200 (not 499 or 500)');
