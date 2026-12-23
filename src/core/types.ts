@@ -103,6 +103,19 @@ export interface TarpitConfig {
   siemPushToken?: string;
   /** Format for push SIEM forwarding ('ndjson' | 'cef' | 'ecs' | 'ocsf'). */
   siemPushFormat: SiemFormat;
+  /**
+   * Session hit number at which TTFB/drip throttling begins (default 1 = throttle every hit).
+   * Hits with nextHitCount < throttleAfterHits respond fast unless they are labyrinth hops or canary replays.
+   */
+  throttleAfterHits?: number;
+  /** Require auth credentials on ALL labyrinth hops (default false: only '/secrets/' and '/credentials/' hops are gated). */
+  authGateLabyrinth?: boolean;
+}
+
+/** Minimal Cloudflare Workers KV surface used for cross-isolate canary sharing. */
+export interface KvNamespaceLike {
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
 }
 
 export interface GeneratedDecoy {
@@ -200,4 +213,6 @@ export const DEFAULT_CONFIG: TarpitConfig = {
   siemPushUrl: undefined,
   siemPushToken: undefined,
   siemPushFormat: 'ecs',
+  throttleAfterHits: 1,
+  authGateLabyrinth: false,
 };

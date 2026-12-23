@@ -19,6 +19,10 @@ DRIP_DELAY_MS = "180"
 DRIP_CHUNKS = "5"
 MAX_CONCURRENT_PER_IP = "4"
 MAX_GLOBAL_CONCURRENT_STREAMS = "500"
+# Session hit number at which throttling starts (1 = throttle every hit; 2 = hit #1 responds naturally fast)
+THROTTLE_AFTER_HITS = "1"
+# Return 401 on ALL unauthenticated labyrinth hops (default: only /secrets/ and /credentials/ hops are gated)
+# AUTH_GATE_LABYRINTH = "false"
 # Alerting (auto-detects Slack, Discord, PagerDuty, or generic SIEM JSON)
 # ALERT_WEBHOOK_URL = "https://hooks.slack.com/services/..."
 # ALERT_FORMAT = "auto"
@@ -36,3 +40,9 @@ ADMIN_PATH_PREFIX = "/_tarpit"
 # SIEM_PUSH_URL = "https://splunk.example.com:8088/services/collector/raw"
 # SIEM_PUSH_FORMAT = "ecs" # ecs | cef | ocsf | ndjson
 # Put SIEM_PUSH_TOKEN and DASHBOARD_TOKEN in Wrangler secrets!
+
+# Optional cross-isolate canary replay detection via Workers KV
+# (create with `npx wrangler kv namespace create TARPIT_KV`, then uncomment):
+# [[kv_namespaces]]
+# binding = "TARPIT_KV"
+# id = "<your-kv-namespace-id>"

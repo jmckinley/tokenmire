@@ -1,5 +1,6 @@
 import { buildDecoyCatalog, makeLabyrinthHopUrl, matchDecoyUrl } from './path-generator.ts';
 import { buildRobotsTxt, generateDecoyPayload } from './decoy-responses.ts';
+import type { DecoyPayload } from './decoy-responses.ts';
 import { getOrGenerateWindowKeys } from './crypto-keys.ts';
 import { SessionAndAlertManager } from './alerting.ts';
 import { AiDecoySynthesizer } from './ai-synthesizer.ts';
@@ -11,8 +12,9 @@ import {
   computeAiAgentScore,
   extractCanariesFromPayload,
   extractClientFingerprint,
+  extractReplayCandidates,
 } from './signals.ts';
-import type { TarpitConfig, TarpitEvent } from './types.ts';
+import type { CanaryArtifact, CanaryType, KvNamespaceLike, TarpitConfig, TarpitEvent } from './types.ts';
 
 export interface HandleResult {
   matched: boolean;
@@ -53,6 +55,100 @@ export function detectArtexIndicators(request: Request, url: URL): string[] {
   }
 
   return indicators;
+}
+
+const AUTH_HEADER_NAMES = ['authorization', 'x-api-key', 'x-auth-token', 'x-vault-token', 'x-api-token', 'cookie'] as const;
+const AUTH_QUERY_PARAMS = ['key', 'token'] as const;
+
+function isPlausibleCredentialValue(val: string): boolean {
+  const trimmed = val.trim();
+  if (!trimmed) return false;
+  if (/^Bearer\s+\S{12,}$/i.test(trimmed)) return true;
+  if (/^Basic\s+[A-Za-z0-9+/=]{8,}$/i.test(trimmed)) return true;
+  if (/^AKIA[A-Z2-7]{16}$/.test(trimmed)) return true;
+  if (/^(?:sk_live_|ghs_|ghp_|npm_|hvs\.|sk-proj-|xoxb-|SG\.|TmpAdm!|rec-)\S{6,}$/.test(trimmed)) return true;
+  // Cookie header: require at least one cookie value >= 16 chars (rejects junk like "a=b")
+  if (trimmed.includes('=')) {
+    return trimmed.split(';').some((pair) => {
+      const eq = pair.indexOf('=');
+      return eq > 0 && pair.slice(eq + 1).trim().length >= 16;
+    });
+  }
+  // Standalone API key / query token: require >= 12 non-whitespace chars
+  return /^\S{12,}$/.test(trimmed);
+}
+
+/** True when the request carries a plausibly shaped auth credential (rejects junk like "a=b" or "x"). */
+export function hasAuthCredentials(request: Request, url: URL): boolean {
+  for (const name of AUTH_HEADER_NAMES) {
+    const val = request.headers.get(name);
+    if (val && isPlausibleCredentialValue(val)) return true;
+  }
+  for (const param of AUTH_QUERY_PARAMS) {
+    const val = url.searchParams.get(param);
+    if (val && isPlausibleCredentialValue(val)) return true;
+  }
+  return false;
+}
+
+/** Labyrinth hops under /secrets/ or /credentials/ (or every hop when authGateLabyrinth is on) require auth. */
+export function isAuthGatedHop(config: TarpitConfig, url: URL): boolean {
+  if (config.authGateLabyrinth) return true;
+  const segmented = `${url.pathname.toLowerCase().replace(/\/+$/, '')}/`;
+  return segmented.includes('/secrets/') || segmented.includes('/credentials/');
+}
+
+function buildUnauthorizedPayload(): DecoyPayload {
+  return {
+    status: 401,
+    contentType: 'application/json; charset=utf-8',
+    cacheControl: 'no-store',
+    headers: { 'WWW-Authenticate': 'Bearer realm="api"' },
+    body: JSON.stringify({ error: 'unauthorized', message: 'Valid bearer token or API key required.' }),
+  };
+}
+
+const KV_CANARY_PREFIX = 'canary:sha256:';
+const KV_CANARY_TTL_SEC = 86_400;
+const KV_MAX_LOOKUPS_PER_REQUEST = 8;
+const KV_MAX_PUTS_PER_REQUEST = 16;
+const KV_MISS_CACHE_TTL_MS = 5_000;
+const KV_MISS_CACHE_MAX = 2000;
+
+async function kvCanaryKey(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', TEXT_ENCODER.encode(value));
+  const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${KV_CANARY_PREFIX}${hex}`;
+}
+const VALID_CANARY_TYPES = new Set<CanaryType>([
+  'aws_access_key', 'jwt_token', 'jwt_jti', 'api_secret', 'session_cookie',
+  'git_token', 'npm_token', 'seed_password', 'recovery_code',
+]);
+
+function parseKvCanary(raw: string, expectedValue: string): CanaryArtifact | null {
+  try {
+    const parsed = JSON.parse(raw) as Partial<CanaryArtifact>;
+    if (
+      parsed &&
+      parsed.value === expectedValue &&
+      typeof parsed.type === 'string' &&
+      VALID_CANARY_TYPES.has(parsed.type) &&
+      typeof parsed.issuedToIp === 'string' &&
+      typeof parsed.issuedPath === 'string' &&
+      typeof parsed.issuedAt === 'string'
+    ) {
+      return {
+        type: parsed.type,
+        value: parsed.value,
+        issuedToIp: parsed.issuedToIp.slice(0, 64),
+        issuedPath: parsed.issuedPath.slice(0, 512),
+        issuedAt: parsed.issuedAt.slice(0, 64),
+      };
+    }
+  } catch {
+    // ignore corrupt KV entries
+  }
+  return null;
 }
 
 const TEXT_ENCODER = new TextEncoder();
@@ -261,6 +357,8 @@ export class TarpitEngine {
   private readonly canaryRegistry: CanaryRegistry;
   private readonly cadenceTracker: CadenceTracker;
   private readonly onEvent?: (event: TarpitEvent) => void;
+  private readonly canaryStore?: KvNamespaceLike;
+  private readonly kvMissCache = new Map<string, number>();
   private readonly activeStreamsByIp = new Map<string, number>();
   private totalActiveStreams = 0;
   private epoch = 0;
@@ -268,7 +366,12 @@ export class TarpitEngine {
 
   constructor(
     config: TarpitConfig,
-    options?: { onEvent?: (event: TarpitEvent) => void; fetchFn?: typeof fetch },
+    options?: {
+      onEvent?: (event: TarpitEvent) => void;
+      fetchFn?: typeof fetch;
+      /** Optional shared KV (e.g. Cloudflare TARPIT_KV) for cross-isolate canary replay detection. */
+      canaryStore?: KvNamespaceLike;
+    },
   ) {
     this.config = config;
     this.sessionAlerts = new SessionAndAlertManager({ fetchFn: options?.fetchFn });
@@ -278,6 +381,82 @@ export class TarpitEngine {
     this.canaryRegistry = new CanaryRegistry(2000);
     this.cadenceTracker = new CadenceTracker(2000);
     this.onEvent = options?.onEvent;
+    this.canaryStore = options?.canaryStore;
+  }
+
+  /**
+   * Local isolate replay detection, falling back to the shared KV canary store
+   * using SHA-256 hashed keys (never sends plaintext user tokens to KV and supports full JWTs).
+   */
+  private async detectReplays(request: Request, url: URL, bodyText: string, nowMs: number): Promise<CanaryArtifact[]> {
+    const local = this.canaryRegistry.detectReplay(request, url, bodyText);
+    const store = this.canaryStore;
+    if (local.length > 0 || !store || (!hasAuthCredentials(request, url) && !bodyText)) return local;
+
+    // Prioritise high-signal structured canary shapes (JWTs, provider tokens, passwords, recovery codes)
+    // before generic hex strings so padding cannot evict real canaries past KV_MAX_LOOKUPS_PER_REQUEST
+    const rawCandidates = extractReplayCandidates(request, url, bodyText).filter(
+      (t) => !t.startsWith('AKIA') && !this.isKvMissCached(t, nowMs),
+    );
+    const structured = rawCandidates.filter((t) => !/^[0-9a-f]{16,64}$/i.test(t));
+    const hexLike = rawCandidates.filter((t) => /^[0-9a-f]{16,64}$/i.test(t));
+    const candidates = [...structured, ...hexLike].slice(0, KV_MAX_LOOKUPS_PER_REQUEST);
+    if (candidates.length === 0) return local;
+
+    const found = await Promise.all(
+      candidates.map(async (token) => {
+        try {
+          const key = await kvCanaryKey(token);
+          const raw = await store.get(key);
+          if (raw === null) {
+            this.rememberKvMiss(token, nowMs);
+            return null;
+          }
+          return parseKvCanary(raw, token);
+        } catch {
+          return null;
+        }
+      }),
+    );
+    const hits: CanaryArtifact[] = [];
+    for (const artifact of found) {
+      if (!artifact) continue;
+      this.canaryRegistry.register(artifact);
+      hits.push(artifact);
+    }
+    return hits;
+  }
+
+  private isKvMissCached(token: string, nowMs: number): boolean {
+    const expiry = this.kvMissCache.get(token);
+    if (expiry === undefined) return false;
+    if (expiry > nowMs) return true;
+    this.kvMissCache.delete(token);
+    return false;
+  }
+
+  private rememberKvMiss(token: string, nowMs: number): void {
+    if (this.kvMissCache.size >= KV_MISS_CACHE_MAX) {
+      const oldest = this.kvMissCache.keys().next().value;
+      if (oldest !== undefined) this.kvMissCache.delete(oldest);
+    }
+    this.kvMissCache.set(token, nowMs + KV_MISS_CACHE_TTL_MS);
+  }
+
+  /** Persists newly emitted high-value canaries (not bulk AKIA keys) using SHA-256 hashed KV keys. */
+  private persistCanaries(artifacts: CanaryArtifact[]): Promise<unknown> | null {
+    const store = this.canaryStore;
+    if (!store) return null;
+    const toWrite = artifacts
+      .filter((c) => c.type !== 'aws_access_key')
+      .slice(0, KV_MAX_PUTS_PER_REQUEST);
+    if (toWrite.length === 0) return null;
+    return Promise.allSettled(
+      toWrite.map(async (c) => {
+        const key = await kvCanaryKey(c.value);
+        await store.put(key, JSON.stringify(c), { expirationTtl: KV_CANARY_TTL_SEC });
+      }),
+    );
   }
 
   getEpoch(): number {
@@ -366,7 +545,7 @@ export class TarpitEngine {
     const hit = matchDecoyUrl(this.config, url, nowMs, activeEpoch);
     if (!hit) {
       // Even on real (non-decoy) routes, detect if an attacker replays a previously issued decoy canary!
-      const realRouteCanaries = this.canaryRegistry.detectReplay(request, url, '');
+      const realRouteCanaries = await this.detectReplays(request, url, '', nowMs);
       if (realRouteCanaries.length > 0) {
         const ip = extractClientIp(request, this.config, options?.remoteAddress);
         const nowIso = new Date(nowMs).toISOString();
@@ -467,16 +646,20 @@ export class TarpitEngine {
       }
     }
 
-    const payload = generateDecoyPayload(this.config, hit.decoy, url, upperMethod, {
-      bodyText,
-      nowMs,
-      windowId: hit.catalog.windowId,
-      epoch: matchedEpoch,
-      adminPortalPath,
-      requestHost,
-      realTlsPem,
-      realSshPem,
-    });
+    const authGated =
+      hit.decoy.category === 'labyrinth_hop' && isAuthGatedHop(this.config, url) && !hasAuthCredentials(request, url);
+    const payload = authGated
+      ? buildUnauthorizedPayload()
+      : generateDecoyPayload(this.config, hit.decoy, url, upperMethod, {
+          bodyText,
+          nowMs,
+          windowId: hit.catalog.windowId,
+          epoch: matchedEpoch,
+          adminPortalPath,
+          requestHost,
+          realTlsPem,
+          realSshPem,
+        });
 
     // Optional nimble AI synthesis for 200 OK decoy payloads (cached + budget-capped, seamless fallback)
     if (
@@ -522,7 +705,7 @@ export class TarpitEngine {
     const nowIso = new Date(nowMs).toISOString();
 
     // High-leverage signals: canary replay, behavioral cadence/fan-out, and TLS JA4/ASN fingerprint
-    const replayedCanaries = this.canaryRegistry.detectReplay(request, url, bodyText);
+    const replayedCanaries = await this.detectReplays(request, url, bodyText, nowMs);
     const cadence = this.cadenceTracker.recordAndAssess(ip, nowMs);
     const fingerprint = extractClientFingerprint(request, this.config.trustedProxy);
 
@@ -533,16 +716,29 @@ export class TarpitEngine {
     const isCredentialAttempt = hit.decoy.category === 'admin_portal' && upperMethod === 'POST' && bodyText.trim().length > 0;
 
     // Register any new prized canary assets emitted in this 200 OK payload for closed-loop replay detection
+    let kvPersistPromise: Promise<unknown> | null = null;
     if (payload.status === 200 && upperMethod !== 'HEAD') {
       const emitted = extractCanariesFromPayload(payload.body, payload.headers, {
         ip,
         path: url.pathname,
         issuedAt: nowIso,
       });
+      const newlyEmitted: CanaryArtifact[] = [];
       for (const c of emitted) {
+        if (!this.canaryRegistry.has(c.value)) newlyEmitted.push(c);
         this.canaryRegistry.register(c);
       }
+      kvPersistPromise = this.persistCanaries(newlyEmitted);
     }
+
+    // Optional warm-up: early session hits (below throttleAfterHits) respond naturally fast,
+    // except labyrinth hops and canary replays which are always throttled.
+    const nextHitCount = this.sessionAlerts.getNextHitCount(ip);
+    const throttleAfterHits = Math.max(1, this.config.throttleAfterHits ?? 1);
+    const warmupHit =
+      nextHitCount < throttleAfterHits &&
+      hit.decoy.category !== 'labyrinth_hop' &&
+      replayedCanaries.length === 0;
 
     // Reserve per-IP (IPv6 /64 bucketed) & global concurrency slot synchronously BEFORE any async TTFB sleep
     const depthMultiplier = Math.min(3, 1 + (depth - 1) * 0.25);
@@ -568,17 +764,17 @@ export class TarpitEngine {
       else this.activeStreamsByIp.set(rateKey, cur - 1);
     };
 
+    // Never delay HEAD requests or 401 auth rejections (real 401s return fast and whole)
     try {
-      // Never delay HEAD requests (eliminates HEAD/curl -I timing oracle)
-      const ttfbMs = canThrottle && upperMethod !== 'HEAD' && this.config.baseTtfbMs > 0
+      const applyThrottle = canThrottle && !warmupHit && !authGated;
+      const ttfbMs = applyThrottle && upperMethod !== 'HEAD' && this.config.baseTtfbMs > 0
         ? Math.floor(this.config.baseTtfbMs * depthMultiplier * (0.7 + Math.random() * 0.6))
         : 0;
-      const chunkDelayMs = canThrottle && upperMethod !== 'HEAD' && this.config.dripDelayMs > 0
+      const chunkDelayMs = applyThrottle && upperMethod !== 'HEAD' && this.config.dripDelayMs > 0
         ? Math.floor(this.config.dripDelayMs * depthMultiplier)
         : 0;
       const estTotalDelayMs = ttfbMs + (chunkDelayMs > 0 ? chunkDelayMs * Math.max(0, this.config.dripChunks - 1) : 0);
 
-      const nextHitCount = this.sessionAlerts.getNextHitCount(ip);
       const aiAgentScore = computeAiAgentScore({
         canaryReplays: replayedCanaries.length,
         isLabyrinthHop: hit.decoy.category === 'labyrinth_hop',
@@ -650,7 +846,9 @@ export class TarpitEngine {
 
       const alertPromise = this.sessionAlerts.dispatchAlert(this.config, event, nowMs);
       const siemPromise = this.siemForwarder.push(this.config, event);
-      const bgTasks = Promise.allSettled([alertPromise, siemPromise]);
+      const bgTasks = Promise.allSettled(
+        kvPersistPromise ? [alertPromise, siemPromise, kvPersistPromise] : [alertPromise, siemPromise],
+      );
       if (options?.waitUntil) {
         options.waitUntil(bgTasks);
       } else {
@@ -658,7 +856,7 @@ export class TarpitEngine {
       }
 
       // Fail closed with realistic 429 Too Many Requests when concurrency cap is exceeded (prevents instant-200 bypass/tell)
-      if (!canThrottle && upperMethod !== 'HEAD' && (this.config.baseTtfbMs > 0 || this.config.dripDelayMs > 0)) {
+      if (!canThrottle && !warmupHit && upperMethod !== 'HEAD' && (this.config.baseTtfbMs > 0 || this.config.dripDelayMs > 0)) {
         const limitHeaders = new Headers(this.config.mirrorHeaders);
         limitHeaders.set('Content-Type', 'application/json; charset=utf-8');
         limitHeaders.set('Retry-After', '5');

@@ -123,5 +123,7 @@ export function configFromEnv(env: Record<string, string | undefined>): TarpitCo
     siemPushUrl: env.SIEM_PUSH_URL?.trim() || undefined,
     siemPushToken: env.SIEM_PUSH_TOKEN?.trim() || undefined,
     siemPushFormat: parseSiemFormat(env.SIEM_PUSH_FORMAT, DEFAULT_CONFIG.siemPushFormat),
+    throttleAfterHits: Math.max(1, Math.floor(parseNum(env.THROTTLE_AFTER_HITS, DEFAULT_CONFIG.throttleAfterHits ?? 1))),
+    authGateLabyrinth: parseBool(env.AUTH_GATE_LABYRINTH, DEFAULT_CONFIG.authGateLabyrinth ?? false),
   };
 }

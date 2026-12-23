@@ -1,15 +1,15 @@
 import { configFromEnv } from '../core/config.ts';
 import { hashString } from '../core/prng.ts';
 import { TarpitEngine } from '../core/tarpit-engine.ts';
-import type { TarpitConfig } from '../core/types.ts';
+import type { KvNamespaceLike, TarpitConfig } from '../core/types.ts';
 
 interface ExecutionContext {
   waitUntil(promise: Promise<unknown>): void;
 }
 
-interface KvNamespaceLike {
-  get(key: string): Promise<string | null>;
-  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
+function asKvNamespace(value: unknown): KvNamespaceLike | undefined {
+  const kv = value as KvNamespaceLike | undefined;
+  return kv && typeof kv.get === 'function' && typeof kv.put === 'function' ? kv : undefined;
 }
 
 type CloudflareEnv = Record<string, string | undefined | KvNamespaceLike>;
@@ -29,6 +29,7 @@ const HOP_BY_HOP_HEADERS = new Set([
 let cachedKey = '';
 let cachedEngine: TarpitEngine | null = null;
 let cachedConfig: TarpitConfig | null = null;
+let cachedKv: KvNamespaceLike | undefined;
 
 function computeEnvKey(env: CloudflareEnv): string {
   const keys = Object.keys(env).sort();
@@ -47,22 +48,25 @@ function extractStringEnv(env: CloudflareEnv): Record<string, string | undefined
 
 function getEngine(env: CloudflareEnv): { engine: TarpitEngine; config: TarpitConfig } {
   const key = computeEnvKey(env);
-  if (cachedEngine && cachedConfig && cachedKey === key) {
+  const kv = asKvNamespace(env.TARPIT_KV);
+  if (cachedEngine && cachedConfig && cachedKey === key && cachedKv === kv) {
     return { engine: cachedEngine, config: cachedConfig };
   }
 
   const strEnv = extractStringEnv(env);
-  const hasKv = Boolean(env.TARPIT_KV && typeof (env.TARPIT_KV as KvNamespaceLike).get === 'function');
   const config = configFromEnv({
     ...strEnv,
     TRUSTED_PROXY: strEnv.TRUSTED_PROXY?.trim() || 'cloudflare',
-    // Prevent per-isolate epoch drift on multi-isolate Workers when no shared KV store is configured
-    EPOCH_REFRESH_COOLDOWN_MIN: strEnv.EPOCH_REFRESH_COOLDOWN_MIN ?? (hasKv ? undefined : '0'),
+    // Prevent per-isolate epoch drift on multi-isolate Workers (KV syncs canaries, not epochs)
+    EPOCH_REFRESH_COOLDOWN_MIN: strEnv.EPOCH_REFRESH_COOLDOWN_MIN ?? '0',
   });
 
   cachedKey = key;
+  cachedKv = kv;
   cachedConfig = config;
   cachedEngine = new TarpitEngine(config, {
+    // Shared KV lets canaries issued by one isolate be recognized when replayed against another
+    canaryStore: kv,
     onEvent(event) {
       console.log(JSON.stringify({ type: 'tokenmire_hit', ...event }));
     },

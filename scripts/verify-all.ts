@@ -43,6 +43,7 @@ try {
     'tests/stress-and-soak.test.ts',
     'tests/standards-conformance.test.ts',
     'tests/claude-independent-review.test.ts',
+    'tests/enhancements.test.ts',
   ]);
 
   runStep('CLI Init (Non-Interactive)', 'node', [

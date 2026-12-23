@@ -20,6 +20,18 @@ import {
 } from './asset-generator.ts';
 import type { DecoyCatalog, GeneratedDecoy, TarpitConfig } from './types.ts';
 
+/**
+ * Fresh per-request CSRF token (exactly 32 lowercase hex chars from 16 CSPRNG bytes).
+ * Fixed length keeps HEAD Content-Length equal to the GET body byte length.
+ */
+export function randomCsrfToken(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  let out = '';
+  for (const b of bytes) out += b.toString(16).padStart(2, '0');
+  return out;
+}
+
 export interface DecoyPayload {
   status: number;
   contentType: string;
@@ -444,7 +456,7 @@ export function generateDecoyPayload(
     <form method="POST" action="${decoy.path}">
       <label>Work Email<input name="${userField}" type="email" required autocomplete="username" /></label>
       <label>Password<input name="password" type="password" required autocomplete="current-password" /></label>
-      <input type="hidden" name="_csrf" value="${randHex(pageRng, 32)}" />
+      <input type="hidden" name="_csrf" value="${randomCsrfToken()}" />
       <button type="submit">Continue</button>
     </form>
   </main>

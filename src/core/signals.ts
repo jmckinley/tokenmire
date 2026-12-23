@@ -7,6 +7,59 @@ import type { CanaryArtifact, CanaryType, ClientFingerprint, TrustedProxyMode } 
  * When an autonomous AI agent (like ARTEX) reads a decoy payload and replays any
  * issued canary in a subsequent request—even from a different IP—we detect it immediately.
  */
+const REPLAY_CANDIDATE_PATTERNS: readonly RegExp[] = [
+  /\bAKIA[A-Z2-7]{16}\b/g,
+  /\b(?:sk_live_|ghs_|hvs\.|sk-proj-|xoxb-|SG\.)[A-Za-z0-9._-]{16,}\b/g,
+  /\bghp_[A-Za-z0-9]{24,}\b/g,
+  /\bnpm_[A-Za-z0-9]{24,}\b/g,
+  /\bTmpAdm![A-Za-z0-9]{8,}\b/g,
+  /\brec-\d{4}-\d{4}\b/g,
+  /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}\b/g,
+  /\b[0-9a-f]{16,64}\b/gi,
+];
+
+/**
+ * Extracts unique candidate canary token shapes from an incoming request's bounded auth headers,
+ * cookies, query string, body, and decoded Bearer JWT payload (for jti matching).
+ */
+export function extractReplayCandidates(request: Request, url: URL, bodyText: string): string[] {
+  const cap = (s: string | null | undefined, max = 4096) => (s ? s.slice(0, max) : '');
+  const auth = cap(request.headers.get('authorization'));
+  const haystackParts = [
+    auth,
+    cap(request.headers.get('cookie')),
+    cap(request.headers.get('x-api-key')),
+    cap(request.headers.get('x-auth-token')),
+    cap(request.headers.get('x-vault-token')),
+    cap(request.headers.get('x-api-token')),
+    cap(url.search),
+    cap(bodyText),
+  ];
+
+  // If Authorization carries a Bearer JWT, also base64url-decode its payload to check jti
+  const bearerMatch = auth.match(/^Bearer\s+([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+$/i);
+  if (bearerMatch) {
+    try {
+      const b64 = bearerMatch[2]!.replace(/-/g, '+').replace(/_/g, '/');
+      const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+      haystackParts.push(cap(atob(padded), 4096));
+    } catch {
+      // ignore malformed base64
+    }
+  }
+
+  const haystack = haystackParts.join('\n');
+  if (haystack.trim().length === 0) return [];
+
+  const seen = new Set<string>();
+  for (const pat of REPLAY_CANDIDATE_PATTERNS) {
+    for (const m of haystack.matchAll(pat)) {
+      seen.add(m[0]!);
+    }
+  }
+  return [...seen];
+}
+
 export class CanaryRegistry {
   // Separate high-value credentials (JWTs, cookies, passwords, tokens) from high-volume labyrinth AKIA keys
   // so crawling labyrinth pages can never evict stolen admin JWTs or recovery codes.
@@ -45,66 +98,17 @@ export class CanaryRegistry {
    */
   detectReplay(request: Request, url: URL, bodyText: string): CanaryArtifact[] {
     if (this.size === 0) return [];
-
-    const cap = (s: string | null | undefined, max = 4096) => (s ? s.slice(0, max) : '');
-    const auth = cap(request.headers.get('authorization'));
-    const cookie = cap(request.headers.get('cookie'));
-    const xApiKey = cap(request.headers.get('x-api-key'));
-    const xAuthToken = cap(request.headers.get('x-auth-token'));
-    const xVaultToken = cap(request.headers.get('x-vault-token'));
-    const xApiToken = cap(request.headers.get('x-api-token'));
-    const haystackParts = [
-      auth,
-      cookie,
-      xApiKey,
-      xAuthToken,
-      xVaultToken,
-      xApiToken,
-      cap(url.search),
-      cap(bodyText),
-    ];
-
-    // If Authorization carries a Bearer JWT, also base64url-decode its payload to check jti
-    const bearerMatch = auth.match(/^Bearer\s+([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+$/i);
-    if (bearerMatch) {
-      try {
-        const b64 = bearerMatch[2]!.replace(/-/g, '+').replace(/_/g, '/');
-        const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
-        haystackParts.push(cap(atob(padded), 4096));
-      } catch {
-        // ignore malformed base64
-      }
-    }
-
-    const haystack = haystackParts.join('\n');
-    if (haystack.trim().length === 0) return [];
-
-    // Extract candidate token shapes and do O(1) Map lookups instead of O(N*M) full scan
-    const candidatePatterns = [
-      /\bAKIA[A-Z2-7]{16}\b/g,
-      /\b(?:sk_live_|ghs_|hvs\.|sk-proj-|xoxb-|SG\.)[A-Za-z0-9._-]{16,}\b/g,
-      /\bghp_[A-Za-z0-9]{24,}\b/g,
-      /\bnpm_[A-Za-z0-9]{24,}\b/g,
-      /\bTmpAdm![A-Za-z0-9]{8,}\b/g,
-      /\brec-\d{4}-\d{4}\b/g,
-      /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}\b/g,
-      /\b[0-9a-f]{16,64}\b/gi,
-    ];
-
     const hits: CanaryArtifact[] = [];
-    const seen = new Set<string>();
-    for (const pat of candidatePatterns) {
-      for (const m of haystack.matchAll(pat)) {
-        const token = m[0]!;
-        if (seen.has(token)) continue;
-        const artifact = this.highValueByValue.get(token) ?? this.bulkByValue.get(token);
-        if (artifact) {
-          seen.add(token);
-          hits.push(artifact);
-        }
-      }
+    for (const token of extractReplayCandidates(request, url, bodyText)) {
+      const artifact = this.highValueByValue.get(token) ?? this.bulkByValue.get(token);
+      if (artifact) hits.push(artifact);
     }
     return hits;
+  }
+
+  /** O(1) lookup of a previously registered canary value in this isolate. */
+  has(value: string): boolean {
+    return this.highValueByValue.has(value) || this.bulkByValue.has(value);
   }
 
   list(limit = 500): CanaryArtifact[] {
