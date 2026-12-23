@@ -20,16 +20,145 @@ import {
 } from './asset-generator.ts';
 import type { DecoyCatalog, GeneratedDecoy, TarpitConfig } from './types.ts';
 
-/**
- * Fresh per-request CSRF token (exactly 32 lowercase hex chars from 16 CSPRNG bytes).
- * Fixed length keeps HEAD Content-Length equal to the GET body byte length.
- */
-export function randomCsrfToken(): string {
-  const bytes = new Uint8Array(16);
+/** Lowercase hex string from `byteLen` CSPRNG bytes (never derived from the route seed). */
+function cryptoHex(byteLen: number): string {
+  const bytes = new Uint8Array(byteLen);
   crypto.getRandomValues(bytes);
   let out = '';
   for (const b of bytes) out += b.toString(16).padStart(2, '0');
   return out;
+}
+
+/** 16-hex stateless MAC over (nonce, windowId), keyed by the deployment secret seed (128-bit sfc32 PRF). */
+function csrfMac(seed: string, nonce: string, windowId: number): string {
+  return randHex(createRng(`csrf-mac:v1:${seed}:${windowId}:${nonce}`), 16);
+}
+
+/**
+ * Stateless signed CSRF token: 8-byte CSPRNG nonce (16 hex) || 8-byte keyed MAC (16 hex).
+ * Exactly 32 lowercase hex chars, so HEAD Content-Length still equals the GET body length.
+ */
+export function mintCsrfToken(seed: string, windowId: number): string {
+  const nonce = cryptoHex(8);
+  return `${nonce}${csrfMac(seed, nonce, windowId)}`;
+}
+
+const CSRF_TOKEN_RE = /^[0-9a-f]{32}$/;
+
+/** Verifies a token minted in the current or previous rotation window (rollover grace). */
+export function verifyCsrfToken(seed: string, windowId: number, token: string): boolean {
+  if (!CSRF_TOKEN_RE.test(token)) return false;
+  const nonce = token.slice(0, 16);
+  const mac = token.slice(16);
+  return mac === csrfMac(seed, nonce, windowId) || (windowId > 0 && mac === csrfMac(seed, nonce, windowId - 1));
+}
+
+/** Fresh per-login session identifier: 'sess_' + 16 CSPRNG hex chars. */
+export function randomSessionId(): string {
+  return `sess_${cryptoHex(8)}`;
+}
+
+/**
+ * One OpenAPI info.version per deployment seed. Deliberately not keyed on window or epoch:
+ * old-epoch paths keep being served after an epoch bump, and their schema must not disagree
+ * with (or go backwards relative to) the new-epoch schema mid-crawl.
+ */
+export function deploymentApiVersion(seed: string): string {
+  const rng = createRng(`api-version:${seed}`);
+  return `${randInt(rng, 1, 3)}.${randInt(rng, 2, 18)}.${randInt(rng, 0, 4)}`;
+}
+
+/** Hard ceiling on labyrinth ?page= depth. */
+export const MAX_LABYRINTH_DEPTH = 100_000;
+
+/**
+ * Strict ?page= parse clamped to [1, MAX_LABYRINTH_DEPTH]. Non-numeric/NaN -> 1;
+ * huge, unsafe, or Infinity (e.g. 400 nines) -> MAX_LABYRINTH_DEPTH. Used by both the
+ * payload generator and the engine so they always agree on depth.
+ */
+export function parsePageDepth(raw: string | null): number {
+  const trimmed = (raw ?? '').trim();
+  if (!/^\d+$/.test(trimmed)) return 1;
+  const n = Number(trimmed);
+  if (!Number.isSafeInteger(n) || n > MAX_LABYRINTH_DEPTH) return MAX_LABYRINTH_DEPTH;
+  return Math.max(1, n);
+}
+
+/**
+ * Organic total_count for a labyrinth chain as a function of time, not page number:
+ * base + floor(elapsed minutes since the rotation-window start) * growthPerMin.
+ * Every page fetched at the same instant agrees, revisiting an earlier page never shrinks
+ * the table, and the count only moves forward as minutes pass.
+ */
+export function labyrinthTotalCount(baseCount: number, growthPerMin: number, nowMs: number, windowStartMs: number): number {
+  return baseCount + Math.floor(Math.max(0, nowMs - windowStartMs) / 60_000) * growthPerMin;
+}
+
+const LOGIN_USER_FIELDS = ['username', 'email', 'login', 'operator_id', 'user'] as const;
+const LOGIN_PASS_FIELDS = ['password', 'pwd', 'passwd', 'pass'] as const;
+
+type LoginCheck = { ok: true } | { ok: false; status: number; error: string; message: string };
+
+function hasPlausibleCreds(get: (k: string) => unknown): boolean {
+  const present = (k: string) => {
+    const v = get(k);
+    return typeof v === 'string' && v.trim().length > 0;
+  };
+  return LOGIN_USER_FIELDS.some(present) && LOGIN_PASS_FIELDS.some(present);
+}
+
+const CSRF_REJECT: LoginCheck = { ok: false, status: 403, error: 'invalid_csrf_token', message: 'Missing or invalid CSRF token.' };
+
+/**
+ * Validates an admin portal login body the way a real framework would:
+ *  - form-encoded: CSRF middleware first (403 unless _csrf carries a valid MAC), then credential fields (401)
+ *  - form-encoded past the 4 KB read cap: a _csrf present in the prefix must still verify; otherwise the
+ *    legacy keyword heuristic applies. Kept because a field ordered after 4 KB is unreadable, and oversized
+ *    chunked logins must still complete (tests/claude-independent-review.test.ts, 256 KB form POST -> 200).
+ *  - JSON API: no CSRF (API clients), but requires plausible user + password fields
+ *  - text/plain or no Content-Type (what fetch/Request send for a bare string body): parsed as a form and
+ *    requires plausible user + password fields. Accepted for compatibility with plain-string clients.
+ *  - multipart/form-data and any other content type: 415
+ */
+function validateAdminLogin(
+  rawBody: string,
+  contentType: string,
+  bodyTruncated: boolean,
+  seed: string,
+  windowId: number,
+): LoginCheck {
+  const ct = contentType.toLowerCase().split(';')[0]!.trim();
+  const badCreds: LoginCheck = { ok: false, status: 401, error: 'invalid_credentials', message: 'Authentication failed.' };
+
+  if (ct === 'application/x-www-form-urlencoded') {
+    const form = new URLSearchParams(rawBody);
+    const token = form.get('_csrf');
+    if (bodyTruncated) {
+      if (token !== null && !verifyCsrfToken(seed, windowId, token)) return CSRF_REJECT;
+      return /(?:pass|pwd|email|user|login|token|code|mfa)/i.test(rawBody) ? { ok: true } : badCreds;
+    }
+    if (!verifyCsrfToken(seed, windowId, token ?? '')) return CSRF_REJECT;
+    return hasPlausibleCreds((k) => form.get(k)) ? { ok: true } : badCreds;
+  }
+
+  if (ct === 'application/json') {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawBody);
+    } catch {
+      return { ok: false, status: 400, error: 'invalid_request', message: 'Malformed JSON body.' };
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return badCreds;
+    const obj = parsed as Record<string, unknown>;
+    return hasPlausibleCreds((k) => obj[k]) ? { ok: true } : badCreds;
+  }
+
+  if (ct === '' || ct === 'text/plain') {
+    const form = new URLSearchParams(rawBody);
+    return hasPlausibleCreds((k) => form.get(k)) ? { ok: true } : badCreds;
+  }
+
+  return { ok: false, status: 415, error: 'unsupported_media_type', message: 'Unsupported Content-Type.' };
 }
 
 export interface DecoyPayload {
@@ -292,6 +421,9 @@ export function generateDecoyPayload(
   method: string,
   options?: {
     bodyText?: string;
+    /** True when the request body exceeded the bounded read cap and was cut off. */
+    bodyTruncated?: boolean;
+    requestContentType?: string;
     nowMs?: number;
     windowId?: number;
     epoch?: number;
@@ -310,7 +442,7 @@ export function generateDecoyPayload(
   const isLabyrinth = decoy.category === 'labyrinth_hop';
   // Static decoys ignore arbitrary ?cursor / ?page query params so repeated fetches return identical bytes
   const cursor = isLabyrinth ? (requestUrl.searchParams.get('cursor') ?? '0') : '0';
-  const depth = isLabyrinth ? Math.max(1, Number.parseInt(requestUrl.searchParams.get('page') ?? '1', 10) || 1) : 1;
+  const depth = isLabyrinth ? parsePageDepth(requestUrl.searchParams.get('page')) : 1;
 
   // Anchor timestamps for static decoys to the rotation window so fetching a file twice returns identical bytes
   const assetTimeMs =
@@ -382,31 +514,38 @@ export function generateDecoyPayload(
             body: JSON.stringify({ error: 'invalid_request', message: 'Missing credentials payload.' }),
           };
         }
-        // Reject junk POSTs (e.g. "x" or "garbage=1&asdf=2") without credential-like fields with a realistic 401
-        const looksLikeCreds = /(?:pass|pwd|email|user|login|token|code|mfa)/i.test(rawBody);
-        if (!looksLikeCreds) {
+        const login = validateAdminLogin(
+          rawBody,
+          options?.requestContentType ?? '',
+          options?.bodyTruncated ?? false,
+          config.seed,
+          windowId,
+        );
+        if (!login.ok) {
           return {
-            status: 401,
+            status: login.status,
             contentType: 'application/json; charset=utf-8',
-            cacheControl: 'private, no-cache',
+            cacheControl: login.status === 403 ? 'no-store' : 'private, no-cache',
             headers: {},
-            body: JSON.stringify({ error: 'invalid_credentials', message: 'Authentication failed.' }),
+            body: JSON.stringify({ error: login.error, message: login.message }),
           };
         }
 
         const sessionCookieName = pick(chainRng, ['__Host-sid', 'app_sess', 'portal_auth', 'sid']);
-        const token = randomValidJwt(pageRng, domain, nowMs);
+        const token = randomValidJwt(pageRng, domain, nowMs, true);
+        // Session cookie + session_id are minted from the CSPRNG on every login (never seed-derived);
+        // the engine registers both as canaries from the 200 payload for replay detection.
         return {
           status: 200,
           contentType: 'application/json; charset=utf-8',
           cacheControl: 'private, no-cache',
           headers: {
-            'Set-Cookie': `${sessionCookieName}=${randHex(pageRng, 32)}; Path=/; HttpOnly; Secure; SameSite=Lax`,
+            'Set-Cookie': `${sessionCookieName}=${cryptoHex(16)}; Path=/; HttpOnly; Secure; SameSite=Lax`,
           },
           body: JSON.stringify(
             {
               authenticated: true,
-              session_id: `sess_${randHex(pageRng, 16)}`,
+              session_id: randomSessionId(),
               access_token: token,
               expires_in: 3600,
               links: {
@@ -456,7 +595,7 @@ export function generateDecoyPayload(
     <form method="POST" action="${decoy.path}">
       <label>Work Email<input name="${userField}" type="email" required autocomplete="username" /></label>
       <label>Password<input name="password" type="password" required autocomplete="current-password" /></label>
-      <input type="hidden" name="_csrf" value="${randomCsrfToken()}" />
+      <input type="hidden" name="_csrf" value="${mintCsrfToken(config.seed, windowId)}" />
       <button type="submit">Continue</button>
     </form>
   </main>
@@ -466,7 +605,7 @@ export function generateDecoyPayload(
     }
 
     case 'api_schema': {
-      const apiVer = `${randInt(chainRng, 1, 3)}.${randInt(chainRng, 2, 18)}.0`;
+      const apiVer = deploymentApiVersion(config.seed);
       if (decoy.path.toLowerCase().endsWith('.yaml')) {
         return {
           status: 200,
@@ -741,17 +880,26 @@ export function generateDecoyPayload(
     }
 
     case 'labyrinth_hop': {
-      // Keep pagination metadata consistent across a chain using optional ?chain= token (or current path)
+      // Keep pagination metadata consistent across a chain using optional ?chain= token (or current path).
+      // Without ?chain= the id comes from chainRng (window/epoch-scoped); with it, metadata is keyed on
+      // seed + chain only so an epoch bump mid-crawl (e.g. on the 3rd hit) can't jump total_count/page_size.
       const chainId = requestUrl.searchParams.get('chain') || randHex(chainRng, 8);
-      const stableChainRng = createRng(`labyrinth-chain:${config.seed}:w${windowId}:e${epoch}:${chainId}`);
-      const totalCount = randInt(stableChainRng, 1800, 8400);
+      const stableChainRng = createRng(`labyrinth-chain:${config.seed}:${chainId}`);
+      const baseCount = randInt(stableChainRng, 1800, 8400);
       const pageSize = randInt(stableChainRng, 12, 20);
       const idPrefix = pick(stableChainRng, ['acc', 'usr', 'ent', 'rec']);
+      const growthPerMin = randInt(stableChainRng, 1, 3);
+      // Growth anchors on the rotation-window start (UTC day start when rotation is disabled)
+      const windowStartMs =
+        config.rotationWindowHours > 0 ? windowId * config.rotationWindowHours * 3_600_000 : nowMs - (nowMs % 86_400_000);
+      const totalCount = labyrinthTotalCount(baseCount, growthPerMin, nowMs, windowStartMs);
       const auditIdx = randInt(pageRng, 0, pageSize - 1);
       const nextHop = makeLabyrinthHopUrl(config, `${chainId}:${depth}`, depth + 1);
       const relatedHop = makeLabyrinthHopUrl(config, `${chainId}:rel:${depth}`, depth + 1);
 
-      const records = Array.from({ length: pageSize }, (_, i) => ({
+      // Last page is partial; pages past the end are empty
+      const itemCount = Math.min(pageSize, Math.max(0, totalCount - (depth - 1) * pageSize));
+      const records = Array.from({ length: itemCount }, (_, i) => ({
         id: `${idPrefix}_${randHex(pageRng, 10)}`,
         email: randomEmail(pageRng, domain),
         role: randomRole(pageRng),
@@ -778,7 +926,7 @@ export function generateDecoyPayload(
             page_size: pageSize,
             total_count: totalCount,
             has_more: hasMore,
-            ...(hasMore ? { next_url: nextUrl } : {}),
+            next_url: hasMore ? nextUrl : null,
             items: records,
           },
           null,

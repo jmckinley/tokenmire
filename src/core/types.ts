@@ -19,6 +19,7 @@ export type CanaryType =
   | 'jwt_jti'
   | 'api_secret'
   | 'session_cookie'
+  | 'session_id'
   | 'git_token'
   | 'npm_token'
   | 'seed_password'

@@ -50,7 +50,8 @@ async function nodeReqToWebRequest(
 
   let body: Uint8Array<ArrayBuffer> | undefined;
   if (method !== 'GET' && method !== 'HEAD') {
-    const limited = await readLimitedNodeBody(req, MAX_CAPTURED_BODY_BYTES);
+    // +1 byte so the engine can tell a body of exactly 4096 bytes from one that exceeded the cap
+    const limited = await readLimitedNodeBody(req, MAX_CAPTURED_BODY_BYTES + 1);
     if (limited.length > 0) {
       body = new Uint8Array(limited);
     }

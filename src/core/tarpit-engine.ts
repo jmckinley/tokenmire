@@ -1,5 +1,5 @@
 import { buildDecoyCatalog, makeLabyrinthHopUrl, matchDecoyUrl } from './path-generator.ts';
-import { buildRobotsTxt, generateDecoyPayload } from './decoy-responses.ts';
+import { buildRobotsTxt, generateDecoyPayload, parsePageDepth } from './decoy-responses.ts';
 import type { DecoyPayload } from './decoy-responses.ts';
 import { getOrGenerateWindowKeys } from './crypto-keys.ts';
 import { SessionAndAlertManager } from './alerting.ts';
@@ -121,7 +121,7 @@ async function kvCanaryKey(value: string): Promise<string> {
   return `${KV_CANARY_PREFIX}${hex}`;
 }
 const VALID_CANARY_TYPES = new Set<CanaryType>([
-  'aws_access_key', 'jwt_token', 'jwt_jti', 'api_secret', 'session_cookie',
+  'aws_access_key', 'jwt_token', 'jwt_jti', 'api_secret', 'session_cookie', 'session_id',
   'git_token', 'npm_token', 'seed_password', 'recovery_code',
 ]);
 
@@ -322,30 +322,35 @@ function createAdaptiveDripStream(
   });
 }
 
-async function readBoundedBody(request: Request, maxBytes = 4096): Promise<string> {
-  if (!request.body) return '';
+async function readBoundedBody(request: Request, maxBytes = 4096): Promise<{ text: string; truncated: boolean }> {
+  if (!request.body) return { text: '', truncated: false };
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
+  // Read up to maxBytes + 1 so a body of exactly maxBytes is not mistaken for a truncated one
+  const limit = maxBytes + 1;
   let total = 0;
   try {
-    while (total < maxBytes) {
+    while (total < limit) {
       const { done, value } = await reader.read();
       if (done || !value) break;
-      const take = Math.min(value.length, maxBytes - total);
+      const take = Math.min(value.length, limit - total);
       chunks.push(value.subarray(0, take));
       total += take;
-      if (total >= maxBytes) break;
     }
   } finally {
     void reader.cancel();
   }
-  const merged = new Uint8Array(total);
+  const kept = Math.min(total, maxBytes);
+  const merged = new Uint8Array(kept);
   let offset = 0;
   for (const c of chunks) {
-    merged.set(c, offset);
-    offset += c.length;
+    if (offset >= kept) break;
+    const part = c.subarray(0, kept - offset);
+    merged.set(part, offset);
+    offset += part.length;
   }
-  return TEXT_DECODER.decode(merged);
+  // Body exceeded the cap: trailing fields (e.g. _csrf) may lie beyond what we kept
+  return { text: TEXT_DECODER.decode(merged), truncated: total > maxBytes };
 }
 
 export class TarpitEngine {
@@ -623,11 +628,14 @@ export class TarpitEngine {
 
     // Bounded body read (max 4 KB) only on confirmed decoy POST/PUT hits
     let bodyText = '';
+    let bodyTruncated = false;
     if (upperMethod === 'POST' || upperMethod === 'PUT') {
-      bodyText = await readBoundedBody(request, 4096);
+      const bounded = await readBoundedBody(request, 4096);
+      bodyText = bounded.text;
+      bodyTruncated = bounded.truncated;
     }
 
-    const depth = Math.max(1, Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
+    const depth = parsePageDepth(url.searchParams.get('page'));
     const matchedEpoch = hit.catalog.epoch;
     const adminPortalPath = hit.catalog.decoys.find((d) => d.category === 'admin_portal')?.path;
     const requestHost = request.headers.get('host') ?? url.hostname;
@@ -652,6 +660,8 @@ export class TarpitEngine {
       ? buildUnauthorizedPayload()
       : generateDecoyPayload(this.config, hit.decoy, url, upperMethod, {
           bodyText,
+          bodyTruncated,
+          requestContentType: request.headers.get('content-type') ?? undefined,
           nowMs,
           windowId: hit.catalog.windowId,
           epoch: matchedEpoch,
@@ -662,9 +672,11 @@ export class TarpitEngine {
         });
 
     // Optional nimble AI synthesis for 200 OK decoy payloads (cached + budget-capped, seamless fallback)
+    // Skipped for admin_portal POST: cached AI output would overwrite the fresh per-login session_id/access_token
     if (
       payload.status === 200 &&
       upperMethod !== 'HEAD' &&
+      !(hit.decoy.category === 'admin_portal' && upperMethod === 'POST') &&
       this.config.aiProvider !== 'none' &&
       this.config.aiApiKey
     ) {

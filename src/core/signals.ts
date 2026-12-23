@@ -14,6 +14,7 @@ const REPLAY_CANDIDATE_PATTERNS: readonly RegExp[] = [
   /\bnpm_[A-Za-z0-9]{24,}\b/g,
   /\bTmpAdm![A-Za-z0-9]{8,}\b/g,
   /\brec-\d{4}-\d{4}\b/g,
+  /\bsess_[0-9a-f]{16}\b/g,
   /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}\b/g,
   /\b[0-9a-f]{16,64}\b/gi,
 ];
@@ -281,6 +282,11 @@ export function extractCanariesFromPayload(
     } catch {
       // ignore
     }
+  }
+
+  // Per-login session identifiers returned in the admin portal JSON body
+  for (const m of scanBody.matchAll(/"session_id"\s*:\s*"(sess_[0-9a-f]{16})"/g)) {
+    add('session_id', m[1]!);
   }
 
   // Session cookies issued in Set-Cookie

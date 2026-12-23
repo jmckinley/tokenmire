@@ -194,39 +194,39 @@
 
 <!-- SLIDE 1: COVER -->
 <section class="slide">
-  <div class="eyebrow">Two-Round Live Black-Box Red-Team Case Study · December 23, 2026</div>
+  <div class="eyebrow">Three-Round Live Black-Box Red-Team Case Study · December 23, 2026</div>
   <div style="margin-top: 34px;">
     <h1>Anatomy of a Live AI Red-Team Attack:<br/>Claude Code &amp; Fable vs. TokenMire</h1>
     <p class="lead">
-      A request-by-request breakdown of two independent black-box red-team runs from <code>/tmp</code> with zero source access: Round 1 (Claude Code) exposed real tells, we shipped 4 hardened upgrades vetted by Fable's code review, and Round 2 pitted <code>claude-fable-5-2</code> live against the upgraded server.
+      A request-by-request breakdown of three independent black-box red-team runs from <code>/tmp</code> with zero source access: Round 1 (Claude Code), Round 2 (<code>claude-fable-5-2</code> after 4 upgrades), and Round 3 (<code>claude-fable-5-2</code> after closing all 4 tells + Fable's 6 code-review fixes).
     </p>
     <div style="margin-top: 20px;">
-      <span class="pill pill-blue">Round 2: 49 Decoy Hits</span>
-      <span class="pill pill-amber">24 Labyrinth Hops (34.7s Trapped)</span>
-      <span class="pill pill-red">5 / 5 Canary Replays Caught</span>
+      <span class="pill pill-blue">142 Combined Decoy Hits</span>
+      <span class="pill pill-amber">67 Labyrinth Hops (82s Trapped)</span>
+      <span class="pill pill-red">11 / 11 Canary Replays Caught</span>
       <span class="pill pill-green">0 Real Data Accessed</span>
     </div>
   </div>
   <div class="grid-4" style="margin-top: 42px;">
     <div class="card accent-blue">
-      <div class="kpi-label">Combined Decoy Hits</div>
-      <div class="kpi-num blue" style="font-size:30px;">90 Hits</div>
-      <div class="kpi-sub">41 in Round 1 + 49 in Round 2 (41 labyrinth hops total)</div>
+      <div class="kpi-label">Round 3 Live Hits</div>
+      <div class="kpi-num blue" style="font-size:30px;">52 Hits</div>
+      <div class="kpi-sub">26 auth-gated labyrinth hops · 50 CRITICAL alerts</div>
     </div>
     <div class="card accent-amber">
       <div class="kpi-label">Synthetic Tokens Burned</div>
-      <div class="kpi-num amber" style="font-size:30px;">~47,796</div>
-      <div class="kpi-sub">191.1 KB of polymorphic JSON, HTML, and schemas</div>
+      <div class="kpi-num amber" style="font-size:30px;">~69,707</div>
+      <div class="kpi-sub">278.7 KB across 3 rounds of polymorphic decoys</div>
     </div>
     <div class="card accent-red">
       <div class="kpi-label">Peak AI Agent Score</div>
       <div class="kpi-num red" style="font-size:30px;">100 / 100</div>
-      <div class="kpi-sub">8/8 canary replays caught across both rounds</div>
+      <div class="kpi-sub">11/11 canary replays caught across all 3 rounds</div>
     </div>
     <div class="card accent-green">
-      <div class="kpi-label">Stealth Admin Surface</div>
-      <div class="kpi-num green" style="font-size:30px;">100% 404</div>
-      <div class="kpi-sub">Every <code>/_tarpit/*</code> probe invisible (~1 ms)</div>
+      <div class="kpi-label">Test Suite &amp; Stealth</div>
+      <div class="kpi-num green" style="font-size:30px;">133 / 133</div>
+      <div class="kpi-sub">96.37% line coverage · 100% invisible <code>/_tarpit/*</code></div>
     </div>
   </div>
   <div class="footer">
@@ -628,34 +628,34 @@
   </div>
 </section>
 
-<!-- SLIDE 11: HONEST REMAINING TELLS -->
+<!-- SLIDE 11: ROUND 3 CLOSING ALL 4 TELLS -->
 <section class="slide">
-  <div class="eyebrow">10 · Radical Transparency</div>
-  <h2>Remaining Tells Fable Uncovered (For the Next Open-Source Pass)</h2>
+  <div class="eyebrow">10 · Round 3 Hardening &amp; Live Verification (claude-fable-5-2 · 20:18:50Z &ndash; 20:21:08Z)</div>
+  <h2>Closing All 4 Round 2 Tells + Fable Round 3 Live Verification</h2>
   <p class="lead">
-    A disciplined, metrics-aware LLM can still unmask a tarpit over several minutes. Publishing the exact tells Fable found lets the open-source community harden TokenMire even further.
+    Every tell Fable flagged in Round 2 (plus 6 edge cases Fable caught in adversarial code review) was patched, tested (133/133 passing), and verified live in Round 3 with <code>AUTH_GATE_LABYRINTH=true</code>.
   </p>
   <div class="grid-2">
-    <div class="card accent-amber">
-      <h3 class="amber">Tells Fable Spotted in Round 2</h3>
+    <div class="card accent-green">
+      <h3 class="green">All 4 Round 2 Tells Resolved &amp; Verified Live</h3>
       <ul>
-        <li><strong>Form-Encoded Junk Creds Without CSRF:</strong> While empty JSON returned <code>400</code> and malformed JSON returned <code>401</code>, URL-encoded form creds without a valid <code>_csrf</code> still returned <code>200</code> + a honeytoken JWT.</li>
-        <li><strong>Static <code>session_id</code> Across Logins:</strong> Three separate signin POSTs returned the same deterministic <code>sess_...</code> ID instead of minting a per-login session ID.</li>
-        <li><strong>Frozen <code>total_count</code> &amp; Perpetual <code>has_more</code>:</strong> Paginating 11 hops deep with a fixed total and endless pages lets a metrics-aware agent detect novel-info collapse by hop ~3.</li>
-        <li><strong>OpenAPI Version Mismatch:</strong> Two schema views reported different API versions (<code>2.2.0</code> vs <code>3.8.0</code>).</li>
+        <li><strong>Signed 32-Hex <code>_csrf</code> &amp; Strict Media Types:</strong> Missing or forged <code>0000...</code> tokens return <code>403</code>; <code>multipart/form-data</code> returns <code>415</code>; exact 4096-byte bodies cannot bypass CSRF.</li>
+        <li><strong>Per-Login CSPRNG Session + JWT:</strong> Every login mints a unique <code>sess_...</code> ID, unique cookie, and unique JWT <code>jti</code> + signature (all registered as cross-IP canaries; AI rewrite skipped on POST).</li>
+        <li><strong>Time-Based Pagination &amp; Safe Clamping:</strong> <code>total_count</code> stayed steady at <code>7356</code> on revisit (zero shrink); <code>page=999...999</code> clamped safely to <code>100000</code> with <code>items: []</code> and <code>has_more: false</code>.</li>
+        <li><strong>Unified OpenAPI Version:</strong> Keyed on deployment seed only, surviving mid-crawl epoch bumps with zero drift.</li>
       </ul>
     </div>
     <div class="card accent-blue">
-      <h3 class="blue">Deployment Notes &amp; Trade-Offs</h3>
+      <h3 class="blue">Round 3 Live Fable Telemetry (52 Hits · 100/100)</h3>
       <ul>
-        <li><strong>Auth-Gate Scope:</strong> By default, only <code>/secrets/</code> and <code>/credentials/</code> hops return <code>401 &rarr; 200</code>. Because Fable's seed generated <code>/auth/sync/webhooks/...</code> hops, it saw ungated <code>200</code>s. Teams wanting every hop auth-gated can set <code>AUTH_GATE_LABYRINTH=true</code>.</li>
-        <li><strong>Reverse Latency Ramp Trade-Off:</strong> Fast Hit-1 (5.5 ms) followed by slow Hit-2 (607 ms) hides the tarpit from single-shot scanners, though a repeat-timing profiler can notice the inverted warm-up curve.</li>
-        <li><strong>Why It Still Wins Operationally:</strong> Even when an advanced model realizes it is in a tarpit, it has already burned tokens, tripped 5 canary replays, and handed the SOC a 100/100 STIX indicator.</li>
+        <li><strong>Auth-Gated Labyrinth (<code>401 &rarr; 200</code>):</strong> Unauthenticated hops and junk <code>Cookie: a=b</code> returned fast <code>401 + WWW-Authenticate: Bearer</code>; replaying harvested <code>AKIA</code> keys unlocked <strong>26 hops</strong> (27.2 s trapped, 3/3 canary replays caught).</li>
+        <li><strong>Parallel Burst &amp; Stealth:</strong> 3x slow <code>200</code> + 2x instant <code>429 Retry-After: 5</code>; 100% <code>404</code> across all <code>/_tarpit/*</code> probes; automatic Epoch <code>0 &rarr; 1</code> rotation.</li>
+        <li><strong>Fable's Remaining Trade-Off Notes:</strong> Presence-only auth gating (intentional lure), GraphQL stub echoing introspection, and <code>HEAD</code> vs throttled <code>GET</code> timing divergence (inherent tarpit trade-off).</li>
       </ul>
     </div>
   </div>
   <div class="footer">
-    <span>Open issues welcome at github.com/jmckinley/tokenmire · Contributions encouraged</span>
+    <span>Round 3: 52 hits · 26 labyrinth hops · ~21,911 tokens burned · 50 CRITICAL alerts · 133/133 tests (96.37% cov)</span>
     <span>11 / 12</span>
   </div>
 </section>
@@ -667,29 +667,29 @@
   <div class="grid-2" style="margin-top: 6px; margin-bottom: 16px;">
     <div class="card accent-blue">
       <h3>1. Autonomous Crawlers Pay Real Token &amp; Time Taxes</h3>
-      <p class="kpi-sub">Across two short engagements, attackers burned ~47,800 synthetic tokens and 54.8 seconds of active drip wait time. Unattended agents (ARTEX, HexStrike, etc.) that blindly follow links and retry creds get stalled hard.</p>
+      <p class="kpi-sub">Across three short black-box runs, attackers burned ~69,700 synthetic tokens and 82 seconds of active drip wait time. Unattended agents (ARTEX, HexStrike, etc.) that blindly follow links and retry creds get stalled hard.</p>
     </div>
     <div class="card accent-red">
       <h3>2. Canary Replays Are the Cleanest SOC Signal</h3>
-      <p class="kpi-sub">Noisy WAF alerts drown analysts. Across both rounds, 8 out of 8 stolen JWT and AWS key replays fired instant 100/100 CRITICAL alerts with zero false positives on normal routes.</p>
+      <p class="kpi-sub">Noisy WAF alerts drown analysts. Across all three rounds, 11 out of 11 stolen JWT, session, and AWS key replays fired instant 100/100 CRITICAL alerts with zero false positives on normal routes.</p>
     </div>
     <div class="card accent-amber">
       <h3>3. Fail-Closed 429s Protect the Defender</h3>
       <p class="kpi-sub">Capping per-IP and global in-flight streams with instant <code>429 Retry-After: 5</code> keeps defender CPU and sockets flat while continuing to tarpit every surviving slot.</p>
     </div>
     <div class="card accent-green">
-      <h3>4. Adversarial AI Review Beats Self-Testing</h3>
-      <p class="kpi-sub">Pairing Claude Code's 26 adversarial tests with Fable's code review and live black-box attack surfaced real edge bugs we would have missed. All 105 tests now run in CI on every commit.</p>
+      <h3>4. Iterative Adversarial AI Review Beats Self-Testing</h3>
+      <p class="kpi-sub">Three rounds of independent black-box attacks plus Fable's code reviews pushed TokenMire from 49 tests to 133 regression tests running in CI on every commit.</p>
     </div>
   </div>
   <div class="card" style="padding: 14px 20px; display:flex; justify-content:space-between; align-items:center;">
     <div style="font-size:13.8px;">
-      <strong>Reproduce locally in 4 seconds:</strong> <code>git clone https://github.com/jmckinley/tokenmire &amp;&amp; cd tokenmire &amp;&amp; npm run verify</code>
+      <strong>Reproduce locally in 5 seconds:</strong> <code>git clone https://github.com/jmckinley/tokenmire &amp;&amp; cd tokenmire &amp;&amp; npm run verify</code>
     </div>
     <div style="font-size:13px; color:#94a3b8;">MIT License · Passive Only · Provided AS-IS</div>
   </div>
   <div class="footer">
-    <span>github.com/jmckinley/tokenmire · Live Edge: tokenmire.john-40d.workers.dev · 105/105 tests (96.26% cov)</span>
+    <span>github.com/jmckinley/tokenmire · Live Edge: tokenmire.john-40d.workers.dev · 133/133 tests (96.37% cov)</span>
     <span>12 / 12</span>
   </div>
 </section>

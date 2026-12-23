@@ -162,6 +162,12 @@ function bytesToBase64Url(bytes: Uint8Array): string {
   return bytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
+function cryptoRandomHex(byteLen: number): string {
+  let out = '';
+  for (const b of crypto.getRandomValues(new Uint8Array(byteLen))) out += b.toString(16).padStart(2, '0');
+  return out;
+}
+
 function randomBytes(rng: Rng, length: number): Uint8Array {
   const out = new Uint8Array(length);
   for (let i = 0; i < length; i++) {
@@ -174,14 +180,14 @@ function randomBytes(rng: Rng, length: number): Uint8Array {
  * Generates a cryptographically well-formed JWT (valid Base64URL JSON header + valid Base64URL JSON payload
  * + canonical Base64URL signature for HS256=32B, ES256=64B, RS256=256B).
  */
-export function randomValidJwt(rng: Rng, domain: string, nowMs = Date.now()): string {
+export function randomValidJwt(rng: Rng, domain: string, nowMs = Date.now(), freshEntropy = false): string {
   const alg = pick(rng, ['HS256', 'RS256', 'ES256']);
   const kid = `k_${randHex(rng, 10)}`;
   const iat = Math.floor(nowMs / 1000) - randInt(rng, 120, 7200);
   const exp = iat + pick(rng, [3600, 14400, 86400]);
 
   const headerJson = JSON.stringify({ alg, typ: 'JWT', kid });
-  const payloadJson = JSON.stringify({
+  const claims = {
     sub: `usr_${randAlnum(rng, 14)}`,
     iss: `https://auth.${domain}`,
     aud: `https://api.${domain}`,
@@ -190,10 +196,15 @@ export function randomValidJwt(rng: Rng, domain: string, nowMs = Date.now()): st
     iat,
     exp,
     jti: randHex(rng, 16),
-  });
+  };
+  // Fresh mode (per-login tokens): the seeded jti draw above is still consumed so every other
+  // claim stays seed-stable, but the jti itself comes from the CSPRNG so logins never share one
+  if (freshEntropy) claims.jti = cryptoRandomHex(8);
+  const payloadJson = JSON.stringify(claims);
 
   const sigBytes = alg === 'HS256' ? 32 : alg === 'ES256' ? 64 : 256;
-  const sig = bytesToBase64Url(randomBytes(rng, sigBytes));
+  // Fresh mode: CSPRNG signature bytes so two logins never share an identical signature
+  const sig = bytesToBase64Url(freshEntropy ? crypto.getRandomValues(new Uint8Array(sigBytes)) : randomBytes(rng, sigBytes));
   return `${encodeBase64Url(headerJson)}.${encodeBase64Url(payloadJson)}.${sig}`;
 }
 
