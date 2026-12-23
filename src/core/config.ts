@@ -1,5 +1,10 @@
-import { DEFAULT_CONFIG, INSECURE_DEFAULT_SEED } from './types.ts';
-import type { AiProvider, AlertFormat, SiemFormat, TarpitConfig, TrustedProxyMode } from './types.ts';
+import {
+  DEFAULT_CONFIG,
+  INSECURE_DEFAULT_SEED,
+  MAX_KV_WRITES_PER_IP_PER_MIN_LIMIT,
+  STEALTH_TIMING_DEFAULTS,
+} from './types.ts';
+import type { AiProvider, AlertFormat, SiemFormat, TarpitConfig, TarpitMode, TrustedProxyMode } from './types.ts';
 import { generateEphemeralSeed } from './prng.ts';
 
 const VALID_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
@@ -48,6 +53,35 @@ function parseSiemFormat(val: string | undefined, fallback: SiemFormat): SiemFor
   return fallback;
 }
 
+export function parseTarpitMode(val: string | undefined, fallback: TarpitMode = DEFAULT_CONFIG.tarpitMode): TarpitMode {
+  const norm = val?.trim().toLowerCase();
+  if (norm === 'tarpit' || norm === 'stealth') return norm;
+  return fallback;
+}
+
+/** Clamps the per-IP KV write budget to a whole number in 0..1000 (non-finite values fall back to the default). */
+export function clampKvWriteBudget(val: number | undefined): number {
+  if (val === undefined || !Number.isFinite(val)) return DEFAULT_CONFIG.maxKvWritesPerIpPerMinute;
+  return Math.min(MAX_KV_WRITES_PER_IP_PER_MIN_LIMIT, Math.max(0, Math.floor(val)));
+}
+
+/**
+ * Builds a full config from programmatic overrides on top of DEFAULT_CONFIG.
+ * With tarpitMode 'stealth', timing defaults to zero latency unless the overrides set it explicitly.
+ */
+export function mergeConfig(overrides: Partial<TarpitConfig> = {}): TarpitConfig {
+  const explicit = Object.fromEntries(
+    Object.entries(overrides).filter(([, v]) => v !== undefined),
+  ) as Partial<TarpitConfig>;
+  const merged: TarpitConfig = {
+    ...DEFAULT_CONFIG,
+    ...(explicit.tarpitMode === 'stealth' ? STEALTH_TIMING_DEFAULTS : {}),
+    ...explicit,
+  };
+  merged.maxKvWritesPerIpPerMinute = clampKvWriteBudget(merged.maxKvWritesPerIpPerMinute);
+  return merged;
+}
+
 function parseMirrorHeaders(raw: string | undefined): Record<string, string> | undefined {
   if (!raw || !raw.trim()) return undefined;
   try {
@@ -88,15 +122,24 @@ export function configFromEnv(env: Record<string, string | undefined>): TarpitCo
     );
   }
 
+  // Stealth preset: zero-latency timing defaults; explicit BASE_TTFB_MS / DRIP_DELAY_MS / DRIP_CHUNKS still win
+  const tarpitMode = parseTarpitMode(env.TARPIT_MODE);
+  const timingDefaults = tarpitMode === 'stealth' ? STEALTH_TIMING_DEFAULTS : DEFAULT_CONFIG;
+
   return {
     seed,
+    tarpitMode,
+    headMatchTtfb: parseBool(env.HEAD_MATCH_TTFB, DEFAULT_CONFIG.headMatchTtfb),
+    maxKvWritesPerIpPerMinute: clampKvWriteBudget(
+      parseNum(env.MAX_KV_WRITES_PER_IP_PER_MIN, DEFAULT_CONFIG.maxKvWritesPerIpPerMinute),
+    ),
     organizationHint: env.TARPIT_ORG_HINT?.trim() || undefined,
     rotationWindowHours: parseNum(env.ROTATION_WINDOW_HOURS, DEFAULT_CONFIG.rotationWindowHours),
     epochRefreshCooldownMin: parseNum(env.EPOCH_REFRESH_COOLDOWN_MIN, DEFAULT_CONFIG.epochRefreshCooldownMin),
     decoysPerCategory: parseNum(env.DECOYS_PER_CATEGORY, DEFAULT_CONFIG.decoysPerCategory),
-    baseTtfbMs: parseNum(env.BASE_TTFB_MS, DEFAULT_CONFIG.baseTtfbMs),
-    dripDelayMs: parseNum(env.DRIP_DELAY_MS, DEFAULT_CONFIG.dripDelayMs),
-    dripChunks: parseNum(env.DRIP_CHUNKS, DEFAULT_CONFIG.dripChunks),
+    baseTtfbMs: parseNum(env.BASE_TTFB_MS, timingDefaults.baseTtfbMs),
+    dripDelayMs: parseNum(env.DRIP_DELAY_MS, timingDefaults.dripDelayMs),
+    dripChunks: parseNum(env.DRIP_CHUNKS, timingDefaults.dripChunks),
     maxConcurrentPerIp: Math.max(1, parseNum(env.MAX_CONCURRENT_PER_IP, DEFAULT_CONFIG.maxConcurrentPerIp)),
     maxGlobalConcurrentStreams: Math.max(
       1,

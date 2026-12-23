@@ -1,4 +1,5 @@
 import { isPlaceholderSeed, isValidHttpHeaderName } from './config.ts';
+import { MAX_KV_WRITES_PER_IP_PER_MIN_LIMIT } from './types.ts';
 
 export type CheckStatus = 'pass' | 'warn' | 'fail';
 
@@ -264,6 +265,91 @@ export function runConfigDoctor(
         message: 'MIRROR_HEADERS_JSON is not a valid JSON object.',
         fix: 'Example: MIRROR_HEADERS_JSON=\'{"Server":"nginx"}\'',
       });
+    }
+  }
+
+  // 9. TARPIT_MODE preset (tarpit vs stealth) and its interaction with explicit timing / HEAD parity
+  const modeRaw = env.TARPIT_MODE?.trim().toLowerCase() || 'tarpit';
+  const headMatch = ['true', '1', 'on', 'yes'].includes(env.HEAD_MATCH_TTFB?.trim().toLowerCase() ?? '');
+  if (modeRaw === 'stealth') {
+    const explicitLatency = (['BASE_TTFB_MS', 'DRIP_DELAY_MS'] as const).filter((k) => Number(env[k]?.trim() || 0) > 0);
+    const explicitTtfb = explicitLatency.includes('BASE_TTFB_MS');
+    checks.push({
+      id: 'tarpit_mode',
+      status: 'pass',
+      message:
+        explicitLatency.length > 0
+          ? `TARPIT_MODE="stealth" (Silent Canary Mode preset, overridden by explicit ${explicitLatency.join(' and ')}; canaries, labyrinth and alerts stay active).`
+          : 'TARPIT_MODE="stealth" (Silent Canary Mode: decoys answer at wire speed; canaries, labyrinth and alerts stay active).',
+    });
+    if (explicitLatency.length > 0) {
+      const headTell =
+        explicitTtfb && !headMatch
+          ? ' HEAD is not delayed while GET is, which is a timing tell (HEAD_MATCH_TTFB=true closes it).'
+          : '';
+      checks.push({
+        id: 'stealth_latency',
+        status: 'warn',
+        message: `TARPIT_MODE="stealth" but ${explicitLatency.join(' and ')} is set above 0, so decoys are still delayed.${headTell}`,
+        fix: 'Remove BASE_TTFB_MS / DRIP_DELAY_MS (or set them to 0) for zero-latency stealth decoys.',
+      });
+    }
+    if (headMatch) {
+      if (explicitTtfb) {
+        checks.push({
+          id: 'head_match_ttfb',
+          status: 'pass',
+          message: 'HEAD_MATCH_TTFB=true is active: BASE_TTFB_MS is above 0, so HEAD waits the same TTFB as GET.',
+        });
+      } else if (explicitLatency.length > 0) {
+        checks.push({
+          id: 'head_match_ttfb',
+          status: 'warn',
+          message:
+            'HEAD_MATCH_TTFB=true adds no HEAD delay here (BASE_TTFB_MS is 0, so there is no TTFB to match); GET bodies are still dripped by DRIP_DELAY_MS, and HEAD only mirrors GET\'s 429 at the concurrency cap.',
+        });
+      } else {
+        checks.push({
+          id: 'head_match_ttfb',
+          status: 'warn',
+          message: 'HEAD_MATCH_TTFB=true has no effect in stealth mode (HEAD and GET already answer at wire speed).',
+        });
+      }
+    }
+  } else if (modeRaw === 'tarpit') {
+    checks.push({
+      id: 'tarpit_mode',
+      status: 'pass',
+      message: `TARPIT_MODE="tarpit" (TTFB + drip throttling active; HEAD ${headMatch ? 'matches GET TTFB' : 'answers immediately'}).`,
+    });
+  } else {
+    checks.push({
+      id: 'tarpit_mode',
+      status: 'fail',
+      message: `Invalid TARPIT_MODE="${modeRaw}".`,
+      fix: 'Set TARPIT_MODE to "tarpit" or "stealth".',
+    });
+  }
+
+  // 10. MAX_KV_WRITES_PER_IP_PER_MIN (per-IP TARPIT_KV write budget, 0..1000)
+  const kvBudgetRaw = env.MAX_KV_WRITES_PER_IP_PER_MIN?.trim() ?? '';
+  if (kvBudgetRaw) {
+    const kvBudget = Number(kvBudgetRaw);
+    if (!Number.isInteger(kvBudget) || kvBudget < 0 || kvBudget > MAX_KV_WRITES_PER_IP_PER_MIN_LIMIT) {
+      checks.push({
+        id: 'kv_write_budget',
+        status: 'warn',
+        message: `MAX_KV_WRITES_PER_IP_PER_MIN="${kvBudgetRaw}" is not a whole number in 0..${MAX_KV_WRITES_PER_IP_PER_MIN_LIMIT}; it will be clamped or reset to the default (20).`,
+        fix: `Use a whole number from 0 (KV writes off) to ${MAX_KV_WRITES_PER_IP_PER_MIN_LIMIT}.`,
+      });
+    } else if (kvBudget === 0) {
+      checks.push({
+        id: 'kv_write_budget',
+        status: 'warn',
+        message: 'MAX_KV_WRITES_PER_IP_PER_MIN=0 — canaries are never written to TARPIT_KV (cross-isolate replay detection is off).',
+      });
+    } else {
+      checks.push({ id: 'kv_write_budget', status: 'pass', message: `TARPIT_KV write budget: ${kvBudget} writes per IP per minute.` });
     }
   }
 

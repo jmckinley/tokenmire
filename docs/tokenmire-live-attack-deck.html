@@ -225,8 +225,8 @@
     </div>
     <div class="card accent-green">
       <div class="kpi-label">Test Suite &amp; Stealth</div>
-      <div class="kpi-num green" style="font-size:30px;">133 / 133</div>
-      <div class="kpi-sub">96.37% line coverage · 100% invisible <code>/_tarpit/*</code></div>
+      <div class="kpi-num green" style="font-size:30px;">193 / 193</div>
+      <div class="kpi-sub">96.60% line coverage · Round 4 clean sweep</div>
     </div>
   </div>
   <div class="footer">
@@ -669,12 +669,12 @@
     </table>
   </div>
   <div class="card accent-blue" style="padding: 12px 18px;">
-    <div style="font-size:13.2px; color:#cbd5e1; line-height:1.45;">
-      <strong class="blue">Round 3 Live Auth-Gated Labyrinth (<code>AUTH_GATE_LABYRINTH=true</code>):</strong> Unauthenticated hops and junk <code>Cookie: a=b</code> returned fast <code>401 + WWW-Authenticate: Bearer</code>; replaying harvested <code>AKIA</code> keys unlocked <strong>26 hops</strong> (52 hits, 27.2 s trapped, 3/3 canary replays caught, 50 CRITICAL alerts, 100% <code>404</code> stealth).
+    <div style="font-size:13px; color:#cbd5e1; line-height:1.45;">
+      <strong class="blue">Round 4 Live Fable Clean Sweep (<code>HEAD_MATCH_TTFB=true</code> + <code>AUTH_GATE_LABYRINTH=true</code>):</strong> 49 hits, 24 labyrinth hops, 44 canary replays caught, 25.6s trapped, 5x GET &amp; 5x HEAD bursts both split cleanly 3x <code>200</code> / 2x <code>429 Retry-After: 5</code>, <code>HEAD</code> matched <code>GET</code> TTFB (0.19-0.26s), 100% <code>404</code> stealth. Fable verdict: <em>"Every tested control held. No real finding to report."</em>
     </div>
   </div>
   <div class="footer">
-    <span>Verified on commit 3536531 · 133/133 tests passing (96.37% line cov) · GitHub CI green</span>
+    <span>193/193 tests passing (96.60% line cov) · TARPIT_MODE=stealth + per-IP KV budget + HEAD_MATCH_TTFB</span>
     <span>11 / 12</span>
   </div>
 </section>
@@ -708,7 +708,7 @@
     <div style="font-size:13px; color:#94a3b8;">MIT License · Passive Only · Provided AS-IS</div>
   </div>
   <div class="footer">
-    <span>github.com/jmckinley/tokenmire · Live Edge: tokenmire.john-40d.workers.dev · 133/133 tests (96.37% cov)</span>
+    <span>github.com/jmckinley/tokenmire · Live Edge: tokenmire.john-40d.workers.dev · 193/193 tests (96.60% cov)</span>
     <span>12 / 12</span>
   </div>
 </section>

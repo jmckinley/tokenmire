@@ -471,7 +471,7 @@
         <tr>
           <td>Full Test Suite (Claude Code + Fable adversarial tests)</td>
           <td><span class="badge-fail">21 / 26 FAIL</span></td>
-          <td><span class="badge-pass">133 / 133 PASS (96.4% lines)</span></td>
+          <td><span class="badge-pass">193 / 193 PASS (96.6% lines)</span></td>
         </tr>
         <tr>
           <td>Offline <code>openssl pkey -pubout</code> on synthetic TLS private key</td>
@@ -499,9 +499,9 @@
           <td><span class="badge-pass">RFC 9110 CONSISTENT</span></td>
         </tr>
         <tr>
-          <td>Round 2 Fable Tells (signed <code>_csrf</code>, CSPRNG session/JWT, pagination, OpenAPI)</td>
-          <td><span class="badge-fail">4 TELLS OPEN</span></td>
-          <td><span class="badge-pass">ALL 4 CLOSED &amp; VERIFIED</span></td>
+          <td>Round 2-4 Fable Tells (signed <code>_csrf</code>, CSPRNG session/JWT, pagination, <code>HEAD</code> TTFB)</td>
+          <td><span class="badge-fail">4 TELLS + TIMING</span></td>
+          <td><span class="badge-pass">ALL CLOSED · R4 CLEAN SWEEP</span></td>
         </tr>
         <tr>
           <td>Cloudflare Workers upstream <code>/robots.txt</code> &amp; <code>request.signal</code></td>
@@ -528,24 +528,24 @@
   <h2>Known Trade-Offs &amp; How to Verify Locally</h2>
   <div class="grid-2" style="margin-top: 8px;">
     <div class="card card-accent-amber">
-      <h3>Known Architectural Trade-Offs (No Hype)</h3>
+      <h3>Edge Architecture Controls &amp; Trade-Offs (No Hype)</h3>
       <ul>
-        <li><strong>Cloudflare Workers Per-Isolate State:</strong> Without a Durable Object or KV store, in-memory sessions and canaries are scoped per isolate. Push webhooks and push SIEM work globally; per-isolate epoch drift is disabled automatically when no KV binding is present.</li>
-        <li><strong>Tarpit Latency vs. Stealth:</strong> Slowing <code>200 OK</code> decoys while keeping <code>404</code>/<code>HEAD</code> fast is an inherent trade-off of HTTP tarpits. A skilled human comparing <code>HEAD</code> vs <code>GET</code> latency can spot a trap, while autonomous agents executing recon/exploitation loops still burn tokens and trip canary alerts.</li>
-        <li><strong>Defense in Depth Only:</strong> TokenMire is strictly passive, MIT-licensed, and provided AS-IS. It complements — never replaces — patching, MFA, and secret rotation.</li>
+        <li><strong>Cloudflare Workers State (<code>TARPIT_KV</code> Built In):</strong> Optional <code>TARPIT_KV</code> shares SHA-256 hashed canaries globally across isolates, protected by a per-isolate, per-IP (IPv6 <code>/64</code>) write budget (<code>MAX_KV_WRITES_PER_IP_PER_MIN</code>). Push webhooks &amp; SIEM aggregate globally with zero paid Durable Objects required.</li>
+        <li><strong>Tarpit Latency vs. Stealth (Configurable):</strong> Use <code>THROTTLE_AFTER_HITS=2</code> for fast Hit-1 warm-up, <code>HEAD_MATCH_TTFB=true</code> to close the <code>HEAD</code>/<code>GET</code> timing &amp; <code>429</code> oracle (verified live in Round 4), or <code>TARPIT_MODE=stealth</code> (Silent Canary Mode) for wire-speed decoys with zero timing tell.</li>
+        <li><strong>Defense in Depth Only:</strong> TokenMire is strictly passive, MIT-licensed, and provided AS-IS. It complements (never replaces) patching, MFA, and secret rotation.</li>
       </ul>
     </div>
     <div class="card card-accent-green">
-      <h3>Reproduce Every Check in 4 Seconds</h3>
+      <h3>Reproduce Every Check in 6 Seconds</h3>
       <pre>git clone https://github.com/jmckinley/tokenmire
 cd tokenmire
 
-# Run all 75 tests (incl. 26 Claude Code tests)
+# Run all 193 tests (Claude Code + Fable suites)
 # + >=90% V8 coverage + CLI init/doctor checks
 npm run verify
 
-# Run Claude Code's adversarial suite directly
-node --test tests/claude-independent-review.test.ts</pre>
+# Round 4 Fable Verdict:
+# "Every tested control held. No real finding."</pre>
       <div style="margin-top: 18px; font-size: 14px; line-height: 1.7; color: #cbd5e1;">
         <div><strong>GitHub:</strong> <code>github.com/jmckinley/tokenmire</code></div>
         <div><strong>Live Edge Demo:</strong> <code>tokenmire.john-40d.workers.dev</code></div>

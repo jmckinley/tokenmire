@@ -13,6 +13,7 @@ export type AlertFormat = 'auto' | 'slack' | 'discord' | 'pagerduty' | 'generic'
 export type AlertSeverity = 'medium' | 'high' | 'critical';
 export type AiProvider = 'none' | 'gemini' | 'openai';
 export type SiemFormat = 'ndjson' | 'cef' | 'ecs' | 'ocsf';
+export type TarpitMode = 'tarpit' | 'stealth';
 export type CanaryType =
   | 'aws_access_key'
   | 'jwt_token'
@@ -111,6 +112,26 @@ export interface TarpitConfig {
   throttleAfterHits?: number;
   /** Require auth credentials on ALL labyrinth hops (default false: only '/secrets/' and '/credentials/' hops are gated). */
   authGateLabyrinth?: boolean;
+  /**
+   * Operating preset. 'tarpit' (default) throttles decoys with TTFB + drip latency.
+   * 'stealth' ("Silent Canary Mode") makes configFromEnv/mergeConfig default baseTtfbMs=0, dripDelayMs=0 and
+   * dripChunks=1 so decoys answer at wire speed with no timing tell; every deception and detection layer stays on.
+   */
+  tarpitMode: TarpitMode;
+  /**
+   * Apply the GET TTFB delay to throttled decoy HEAD requests too (default false = HEAD answers immediately).
+   * Depends on the effective baseTtfbMs, not on tarpitMode: no delay when baseTtfbMs is 0 (the stealth default),
+   * on warm-up hits or on auth-gated 401s. When enabled, HEAD also mirrors GET's 429 at the concurrency cap.
+   */
+  headMatchTtfb: boolean;
+  /**
+   * Max canary writes to the shared KV store per client IP (IPv6: per /64) per minute (0..1000, default 20).
+   * This is a per-isolate, per-IP rate limit that helps protect KV write volume; it is NOT a global or daily
+   * quota (many IPs, or many isolates, each get their own budget).
+   * 0 disables KV writes while KV reads keep working. Canaries over budget are still registered in memory
+   * and are offered to KV again the next time they are served.
+   */
+  maxKvWritesPerIpPerMinute: number;
 }
 
 /** Minimal Cloudflare Workers KV surface used for cross-isolate canary sharing. */
@@ -216,4 +237,17 @@ export const DEFAULT_CONFIG: TarpitConfig = {
   siemPushFormat: 'ecs',
   throttleAfterHits: 1,
   authGateLabyrinth: false,
+  tarpitMode: 'tarpit',
+  headMatchTtfb: false,
+  maxKvWritesPerIpPerMinute: 20,
 };
+
+/**
+ * Upper bound for maxKvWritesPerIpPerMinute. The budget is a per-isolate, per-IP rate limit, not a global
+ * daily quota: it slows one client's KV write volume but cannot by itself keep a deployment under a plan-wide
+ * limit such as the Cloudflare KV free tier's 1,000 writes/day.
+ */
+export const MAX_KV_WRITES_PER_IP_PER_MIN_LIMIT = 1000;
+
+/** Timing defaults applied by the 'stealth' preset unless explicitly overridden. */
+export const STEALTH_TIMING_DEFAULTS = { baseTtfbMs: 0, dripDelayMs: 0, dripChunks: 1 } as const;

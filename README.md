@@ -50,6 +50,14 @@ Open the printed dashboard URL (`http://localhost:8787/_tarpit/dashboard?token=.
    * Formats **Slack Block Kit**, **Discord Embeds**, **PagerDuty Events v2**, and generic JSON (`medium` -> `high` -> `critical`, bypassing cooldowns on escalation).
    * Pull and push feeds: **CEF**, **ECS**, **OCSF v1.3** (AWS Security Lake), **STIX 2.1**, **NDJSON**, **Canary Watchlists** (CloudTrail KQL/Splunk queries), and **WAF IP Blocklists (IOC)**.
 
+### Operating Modes & Edge Tuning
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `TARPIT_MODE` | `tarpit` | `stealth` (Silent Canary Mode) defaults `BASE_TTFB_MS=0`, `DRIP_DELAY_MS=0`, `DRIP_CHUNKS=1`, so decoys answer at wire speed with no `HEAD`/`GET` or `404`/`200` timing tell. Decoys, labyrinth hops, signed `_csrf`, canary replay detection, alerts and SIEM feeds all stay on. Explicitly set timing vars still win, so remove them from `.env` / `wrangler.toml` when switching (`npm run doctor` warns if they are left in). |
+| `HEAD_MATCH_TTFB` | `false` | `true` makes decoy `HEAD` wait the same TTFB as `GET` (capped at 10 s, abortable, no body, identical `Content-Length`). Applies whenever the effective `BASE_TTFB_MS` is above 0 (so not in stealth mode unless you set latency explicitly); never applied to `401`s or warm-up hits below `THROTTLE_AFTER_HITS`. When on, `HEAD` also gets the same `429` as `GET` at the concurrency cap. |
+| `MAX_KV_WRITES_PER_IP_PER_MIN` | `20` | Per-isolate, per-IP (IPv6: per /64) rate limit (0..1000) on canary writes to `TARPIT_KV`. It helps protect KV write volume from one client spamming logins; it is not a global or daily quota. Over-budget canaries are still tracked in memory on the isolate that issued them and are offered to KV again the next time they are served; `0` turns KV writes off and keeps reads. |
+
 ---
 
 ## Deployment & Integration Guides

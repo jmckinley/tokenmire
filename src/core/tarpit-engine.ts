@@ -6,6 +6,7 @@ import { SessionAndAlertManager } from './alerting.ts';
 import { AiDecoySynthesizer } from './ai-synthesizer.ts';
 import { SiemPushForwarder, TelemetryStore } from './siem.ts';
 import { handleAdminAndSiemRequest, normalizeAdminPrefix } from './dashboard.ts';
+import { clampKvWriteBudget } from './config.ts';
 import {
   CadenceTracker,
   CanaryRegistry,
@@ -114,6 +115,12 @@ const KV_MAX_LOOKUPS_PER_REQUEST = 8;
 const KV_MAX_PUTS_PER_REQUEST = 16;
 const KV_MISS_CACHE_TTL_MS = 5_000;
 const KV_MISS_CACHE_MAX = 2000;
+const KV_WRITE_BUDGET_WINDOW_MS = 60_000;
+const KV_WRITE_BUDGET_MAX_IPS = 2000;
+/** Bound on the "already written to KV" value set; evicted values are simply offered to KV again. */
+const KV_PERSISTED_MAX = 5000;
+/** Upper bound on a matched HEAD TTFB sleep so a huge baseTtfbMs cannot pin a body-less request open. */
+const MAX_HEAD_TTFB_MS = 10_000;
 
 async function kvCanaryKey(value: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', TEXT_ENCODER.encode(value));
@@ -172,13 +179,31 @@ function isValidIpv6(candidate: string): boolean {
   return groups.length === 8 && groups.every((g) => /^[0-9a-fA-F]{1,4}$/.test(g));
 }
 
-function getRateLimitKey(ip: string): string {
-  // Bucket IPv6 addresses by /64 prefix so a single /64 cannot exhaust global concurrency or churn LRU
-  if (ip.includes(':')) {
-    const groups = ip.split(':').slice(0, 4).join(':');
-    return `v6:${groups}::/64`;
-  }
-  return ip;
+/** Expands an IPv6 address ('::' compression included) to 8 lowercase, zero-padded hextets; null if malformed. */
+function expandIpv6Hextets(ip: string): string[] | null {
+  const halves = ip.split('::');
+  if (halves.length > 2) return null;
+  const compressed = halves.length === 2;
+  const head = halves[0] ? halves[0].split(':') : [];
+  const tail = compressed && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - head.length - tail.length;
+  if (compressed ? missing < 1 : missing !== 0) return null;
+  const groups = [...head, ...Array<string>(compressed ? missing : 0).fill('0'), ...tail];
+  if (!groups.every((g) => /^[0-9a-fA-F]{1,4}$/.test(g))) return null;
+  return groups.map((g) => g.toLowerCase().padStart(4, '0'));
+}
+
+/**
+ * Bucket key shared by the concurrency limiter and the KV write budget. IPv6 addresses are bucketed by their
+ * canonical /64 prefix (fully expanded first, so every textual spelling of one /64 lands in the same bucket)
+ * so a single /64 cannot exhaust global concurrency, churn LRU or multiply its KV write budget.
+ */
+export function getRateLimitKey(ip: string): string {
+  if (!ip.includes(':')) return ip;
+  const hextets = expandIpv6Hextets(ip);
+  // Malformed input never reaches here via extractClientIp; keep a stable textual bucket just in case
+  if (!hextets) return `v6:${ip.toLowerCase().split(':').slice(0, 4).join(':')}::/64`;
+  return `v6:${hextets.slice(0, 4).join(':')}::/64`;
 }
 export function isValidIp(candidate: string): boolean {
   if (!candidate || candidate.length > 45) return false;
@@ -364,6 +389,9 @@ export class TarpitEngine {
   private readonly onEvent?: (event: TarpitEvent) => void;
   private readonly canaryStore?: KvNamespaceLike;
   private readonly kvMissCache = new Map<string, number>();
+  private readonly kvWritesByIp = new Map<string, { windowMin: number; count: number }>();
+  /** Canary values written (or queued) to KV by this isolate, tracked separately from the local registry. */
+  private readonly kvPersistedKeys = new Set<string>();
   private readonly activeStreamsByIp = new Map<string, number>();
   private totalActiveStreams = 0;
   private epoch = 0;
@@ -427,6 +455,7 @@ export class TarpitEngine {
     for (const artifact of found) {
       if (!artifact) continue;
       this.canaryRegistry.register(artifact);
+      this.markKvPersisted(artifact.value);
       hits.push(artifact);
     }
     return hits;
@@ -448,18 +477,85 @@ export class TarpitEngine {
     this.kvMissCache.set(token, nowMs + KV_MISS_CACHE_TTL_MS);
   }
 
-  /** Persists newly emitted high-value canaries (not bulk AKIA keys) using SHA-256 hashed KV keys. */
-  private persistCanaries(artifacts: CanaryArtifact[]): Promise<unknown> | null {
+  /**
+   * Reserves up to `wanted` KV writes from the client's per-minute budget and returns how many were granted.
+   * IPv6 clients are bucketed by /64 (same key as the concurrency limiter) so one prefix shares one budget.
+   * This is a per-isolate, per-IP rate limit: it curbs KV write volume but is not a global or daily quota.
+   */
+  private reserveKvWrites(ip: string, wanted: number, nowMs: number): number {
+    const cap = clampKvWriteBudget(this.config.maxKvWritesPerIpPerMinute);
+    if (cap === 0 || wanted <= 0) return 0;
+    const key = getRateLimitKey(ip);
+    const windowMin = Math.floor(nowMs / KV_WRITE_BUDGET_WINDOW_MS);
+    let entry = this.kvWritesByIp.get(key);
+    // Always re-insert at the tail (delete + set) so Map order is least-recently-used first and an
+    // exhausted client that keeps asking cannot be evicted into a fresh budget within the same minute
+    this.kvWritesByIp.delete(key);
+    if (!entry || entry.windowMin !== windowMin) {
+      if (this.kvWritesByIp.size >= KV_WRITE_BUDGET_MAX_IPS) this.evictKvBudgetEntries(windowMin);
+      entry = { windowMin, count: 0 };
+    }
+    this.kvWritesByIp.set(key, entry);
+    // Never negative: the cap can drop at runtime below what was already spent this minute
+    const granted = Math.min(wanted, Math.max(0, cap - entry.count));
+    entry.count += granted;
+    return granted;
+  }
+
+  /** Makes room in the budget map: drops every expired-window entry, else the least recently used active one. */
+  private evictKvBudgetEntries(windowMin: number): void {
+    let evicted = false;
+    for (const [key, entry] of this.kvWritesByIp) {
+      if (entry.windowMin !== windowMin) {
+        this.kvWritesByIp.delete(key);
+        evicted = true;
+      }
+    }
+    if (evicted) return;
+    const oldest = this.kvWritesByIp.keys().next().value;
+    if (oldest !== undefined) this.kvWritesByIp.delete(oldest);
+  }
+
+  private markKvPersisted(value: string): void {
+    if (this.kvPersistedKeys.has(value)) return;
+    if (this.kvPersistedKeys.size >= KV_PERSISTED_MAX) {
+      const oldest = this.kvPersistedKeys.values().next().value;
+      if (oldest !== undefined) this.kvPersistedKeys.delete(oldest);
+    }
+    this.kvPersistedKeys.add(value);
+  }
+
+  /**
+   * Persists emitted high-value canaries (not bulk AKIA keys) that are not in KV yet, using SHA-256 hashed
+   * KV keys, within the client's per-minute KV write budget. "In KV" is tracked separately from the local
+   * registry: a canary skipped over budget (or whose put failed) stays local-only for now and is offered
+   * to KV again the next time any client is served it.
+   */
+  private persistCanaries(artifacts: CanaryArtifact[], ip: string, nowMs: number): Promise<unknown> | null {
     const store = this.canaryStore;
     if (!store) return null;
-    const toWrite = artifacts
-      .filter((c) => c.type !== 'aws_access_key')
-      .slice(0, KV_MAX_PUTS_PER_REQUEST);
+    const seen = new Set<string>();
+    const candidates: CanaryArtifact[] = [];
+    for (const c of artifacts) {
+      if (c.type === 'aws_access_key' || seen.has(c.value) || this.kvPersistedKeys.has(c.value)) continue;
+      seen.add(c.value);
+      candidates.push(c);
+      if (candidates.length >= KV_MAX_PUTS_PER_REQUEST) break;
+    }
+    const toWrite = candidates.slice(0, this.reserveKvWrites(ip, candidates.length, nowMs));
     if (toWrite.length === 0) return null;
     return Promise.allSettled(
       toWrite.map(async (c) => {
-        const key = await kvCanaryKey(c.value);
-        await store.put(key, JSON.stringify(c), { expirationTtl: KV_CANARY_TTL_SEC });
+        // Marked when the write is queued (so concurrent requests do not double-spend budget on the same
+        // value) and unmarked if the put fails, so only successful writes stay recorded as persisted
+        this.markKvPersisted(c.value);
+        try {
+          const key = await kvCanaryKey(c.value);
+          await store.put(key, JSON.stringify(c), { expirationTtl: KV_CANARY_TTL_SEC });
+        } catch (err) {
+          this.kvPersistedKeys.delete(c.value);
+          throw err;
+        }
       }),
     );
   }
@@ -735,12 +831,9 @@ export class TarpitEngine {
         path: url.pathname,
         issuedAt: nowIso,
       });
-      const newlyEmitted: CanaryArtifact[] = [];
-      for (const c of emitted) {
-        if (!this.canaryRegistry.has(c.value)) newlyEmitted.push(c);
-        this.canaryRegistry.register(c);
-      }
-      kvPersistPromise = this.persistCanaries(newlyEmitted);
+      for (const c of emitted) this.canaryRegistry.register(c);
+      // Offer everything emitted: persistCanaries skips values this isolate already wrote to KV
+      kvPersistPromise = this.persistCanaries(emitted, ip, nowMs);
     }
 
     // Optional warm-up: early session hits (below throttleAfterHits) respond naturally fast,
@@ -776,12 +869,18 @@ export class TarpitEngine {
       else this.activeStreamsByIp.set(rateKey, cur - 1);
     };
 
-    // Never delay HEAD requests or 401 auth rejections (real 401s return fast and whole)
+    // Never delay 401 auth rejections (real 401s return fast and whole). HEAD is only delayed when
+    // headMatchTtfb opts in to GET/HEAD timing parity and there is a TTFB to match. This keys off the
+    // effective baseTtfbMs, not the tarpitMode label, so stealth with explicit latency keeps parity too.
+    const isHead = upperMethod === 'HEAD';
+    const headParity = isHead && this.config.headMatchTtfb === true;
+    const headMatchesTtfb = headParity && this.config.baseTtfbMs > 0 && !authGated;
     try {
       const applyThrottle = canThrottle && !warmupHit && !authGated;
-      const ttfbMs = applyThrottle && upperMethod !== 'HEAD' && this.config.baseTtfbMs > 0
+      const rawTtfbMs = applyThrottle && (!isHead || headMatchesTtfb) && this.config.baseTtfbMs > 0
         ? Math.floor(this.config.baseTtfbMs * depthMultiplier * (0.7 + Math.random() * 0.6))
         : 0;
+      const ttfbMs = isHead ? Math.min(rawTtfbMs, MAX_HEAD_TTFB_MS) : rawTtfbMs;
       const chunkDelayMs = applyThrottle && upperMethod !== 'HEAD' && this.config.dripDelayMs > 0
         ? Math.floor(this.config.dripDelayMs * depthMultiplier)
         : 0;
@@ -868,18 +967,24 @@ export class TarpitEngine {
       }
 
       // Fail closed with realistic 429 Too Many Requests when concurrency cap is exceeded (prevents instant-200 bypass/tell)
-      if (!canThrottle && !warmupHit && upperMethod !== 'HEAD' && (this.config.baseTtfbMs > 0 || this.config.dripDelayMs > 0)) {
+      // With headMatchTtfb, HEAD gets the same 429 (headers only) whenever GET would, including drip-only
+      // configs (baseTtfbMs=0) and auth-gated hops, so it cannot be used as an instant-200/401 probe
+      if (
+        !canThrottle &&
+        !warmupHit &&
+        (!isHead || headParity) &&
+        (this.config.baseTtfbMs > 0 || this.config.dripDelayMs > 0)
+      ) {
+        const limitBody = JSON.stringify({ error: 'too_many_requests', retry_after: 5 });
         const limitHeaders = new Headers(this.config.mirrorHeaders);
         limitHeaders.set('Content-Type', 'application/json; charset=utf-8');
         limitHeaders.set('Retry-After', '5');
         limitHeaders.set('Cache-Control', 'no-store');
+        if (isHead) limitHeaders.set('Content-Length', String(TEXT_ENCODER.encode(limitBody).length));
         return {
           matched: true,
           event,
-          response: new Response(JSON.stringify({ error: 'too_many_requests', retry_after: 5 }), {
-            status: 429,
-            headers: limitHeaders,
-          }),
+          response: new Response(isHead ? null : limitBody, { status: 429, headers: limitHeaders }),
         };
       }
 

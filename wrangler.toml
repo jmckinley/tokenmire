@@ -13,10 +13,16 @@ compatibility_flags = ["enable_request_signal"]
 ROTATION_WINDOW_HOURS = "24"
 EPOCH_REFRESH_COOLDOWN_MIN = "120"
 DECOYS_PER_CATEGORY = "6"
+# Operating mode: "tarpit" (default, latency below applies) or "stealth" (Silent Canary Mode: wire-speed decoys,
+# no timing tell, all canaries/labyrinth/alerts still active). For stealth, ALSO comment out the three
+# timing vars below: explicit values override the stealth defaults (0 / 0 / 1).
+TARPIT_MODE = "tarpit"
 # Realistic TTFB jitter + bursty chunking
 BASE_TTFB_MS = "350"
 DRIP_DELAY_MS = "180"
 DRIP_CHUNKS = "5"
+# Delay decoy HEAD by the same TTFB as GET whenever BASE_TTFB_MS > 0 (default false = HEAD answers immediately)
+# HEAD_MATCH_TTFB = "false"
 MAX_CONCURRENT_PER_IP = "4"
 MAX_GLOBAL_CONCURRENT_STREAMS = "500"
 # Session hit number at which throttling starts (1 = throttle every hit; 2 = hit #1 responds naturally fast)
@@ -46,3 +52,6 @@ ADMIN_PATH_PREFIX = "/_tarpit"
 # [[kv_namespaces]]
 # binding = "TARPIT_KV"
 # id = "<your-kv-namespace-id>"
+# Per-isolate, per-IP (IPv6: per /64) rate limit on canary writes to KV. It helps protect KV write volume
+# from one noisy client; it is NOT a global or daily quota (free tier: 1,000 writes/day). Set under [vars] above:
+#   MAX_KV_WRITES_PER_IP_PER_MIN = "20"   # 0..1000; 0 = never write to KV (reads still work)
