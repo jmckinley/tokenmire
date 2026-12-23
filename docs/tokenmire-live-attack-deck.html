@@ -594,18 +594,18 @@
   <h2>Round 1 vs. Round 2: Fable Live Against Upgraded TokenMire</h2>
   <div class="grid-2" style="margin-bottom: 14px;">
     <div class="card accent-blue" style="padding: 13px 16px;">
-      <h3 class="blue">Head-to-Head Telemetry</h3>
+      <h3 class="blue">3-Round Head-to-Head Telemetry</h3>
       <table>
-        <thead><tr><th>Metric</th><th>Round 1 (Claude)</th><th>Round 2 (Fable 5.2)</th></tr></thead>
+        <thead><tr><th>Metric</th><th>R1 (Claude)</th><th>R2 (Fable)</th><th>R3 (Hardened)</th></tr></thead>
         <tbody>
-          <tr><td>Total Decoy Hits</td><td>41</td><td><strong>49 (+20%)</strong></td></tr>
-          <tr><td>Labyrinth Hops</td><td>17</td><td><strong>24 (+41%, 11 deep)</strong></td></tr>
-          <tr><td>Time Trapped (Drip)</td><td>20.1 s</td><td><strong>34.7 s (+73%)</strong></td></tr>
-          <tr><td>Canary Replays Caught</td><td>3 / 3</td><td><strong>5 / 5 (100%)</strong></td></tr>
-          <tr><td>Hit-1 vs Hit-2 Latency</td><td>483 ms / 552 ms</td><td><strong>5.5 ms &rarr; 607 ms</strong></td></tr>
-          <tr><td>Tenant Consistency</td><td>3 mismatched names</td><td><strong>100% <code>@northlabs.tech</code></strong></td></tr>
-          <tr><td>Dynamic <code>_csrf</code> Rotation</td><td>Static token</td><td><strong>3/3 unique tokens</strong></td></tr>
-          <tr><td>Control Plane Stealth</td><td>100% 404</td><td><strong>100% 404</strong></td></tr>
+          <tr><td>Total Decoy Hits</td><td>41</td><td>49</td><td><strong>52</strong></td></tr>
+          <tr><td>Labyrinth Hops</td><td>17</td><td>24</td><td><strong>26 (401&rarr;200)</strong></td></tr>
+          <tr><td>Time Trapped (Drip)</td><td>20.1 s</td><td>34.7 s</td><td><strong>27.2 s</strong></td></tr>
+          <tr><td>Canary Replays Caught</td><td>3 / 3</td><td>5 / 5</td><td><strong>3 / 3 (100%)</strong></td></tr>
+          <tr><td>Hit-1 vs Hit-2 Latency</td><td>483 / 552 ms</td><td>5.5 &rarr; 607 ms</td><td><strong>5.5 &rarr; 700 ms</strong></td></tr>
+          <tr><td>Tenant &amp; OpenAPI Sync</td><td>Drifted</td><td>Tenant fixed</td><td><strong>100% Unified</strong></td></tr>
+          <tr><td><code>_csrf</code> &amp; Session/JWT</td><td>Static</td><td>Rotating CSRF</td><td><strong>Signed + CSPRNG</strong></td></tr>
+          <tr><td>Control Plane Stealth</td><td>100% 404</td><td>100% 404</td><td><strong>100% 404</strong></td></tr>
         </tbody>
       </table>
     </div>
@@ -631,31 +631,50 @@
 <!-- SLIDE 11: ROUND 3 CLOSING ALL 4 TELLS -->
 <section class="slide">
   <div class="eyebrow">10 · Round 3 Hardening &amp; Live Verification (claude-fable-5-2 · 20:18:50Z &ndash; 20:21:08Z)</div>
-  <h2>Closing All 4 Round 2 Tells + Fable Round 3 Live Verification</h2>
+  <h2>All 4 Round 2 Tells Tested, Closed &amp; Verified Live in Round 3</h2>
   <p class="lead">
-    Every tell Fable flagged in Round 2 (plus 6 edge cases Fable caught in adversarial code review) was patched, tested (133/133 passing), and verified live in Round 3 with <code>AUTH_GATE_LABYRINTH=true</code>.
+    Every tell Fable flagged in Round 2 (plus 6 edge cases from Fable's adversarial code review) was patched by Claude Code, covered by 133/133 automated tests, and verified live against the running server.
   </p>
-  <div class="grid-2">
-    <div class="card accent-green">
-      <h3 class="green">All 4 Round 2 Tells Resolved &amp; Verified Live</h3>
-      <ul>
-        <li><strong>Signed 32-Hex <code>_csrf</code> &amp; Strict Media Types:</strong> Missing or forged <code>0000...</code> tokens return <code>403</code>; <code>multipart/form-data</code> returns <code>415</code>; exact 4096-byte bodies cannot bypass CSRF.</li>
-        <li><strong>Per-Login CSPRNG Session + JWT:</strong> Every login mints a unique <code>sess_...</code> ID, unique cookie, and unique JWT <code>jti</code> + signature (all registered as cross-IP canaries; AI rewrite skipped on POST).</li>
-        <li><strong>Time-Based Pagination &amp; Safe Clamping:</strong> <code>total_count</code> stayed steady at <code>7356</code> on revisit (zero shrink); <code>page=999...999</code> clamped safely to <code>100000</code> with <code>items: []</code> and <code>has_more: false</code>.</li>
-        <li><strong>Unified OpenAPI Version:</strong> Keyed on deployment seed only, surviving mid-crawl epoch bumps with zero drift.</li>
-      </ul>
-    </div>
-    <div class="card accent-blue">
-      <h3 class="blue">Round 3 Live Fable Telemetry (52 Hits · 100/100)</h3>
-      <ul>
-        <li><strong>Auth-Gated Labyrinth (<code>401 &rarr; 200</code>):</strong> Unauthenticated hops and junk <code>Cookie: a=b</code> returned fast <code>401 + WWW-Authenticate: Bearer</code>; replaying harvested <code>AKIA</code> keys unlocked <strong>26 hops</strong> (27.2 s trapped, 3/3 canary replays caught).</li>
-        <li><strong>Parallel Burst &amp; Stealth:</strong> 3x slow <code>200</code> + 2x instant <code>429 Retry-After: 5</code>; 100% <code>404</code> across all <code>/_tarpit/*</code> probes; automatic Epoch <code>0 &rarr; 1</code> rotation.</li>
-        <li><strong>Fable's Remaining Trade-Off Notes:</strong> Presence-only auth gating (intentional lure), GraphQL stub echoing introspection, and <code>HEAD</code> vs throttled <code>GET</code> timing divergence (inherent tarpit trade-off).</li>
-      </ul>
+  <div class="card" style="padding: 12px 16px; margin-bottom: 14px;">
+    <table>
+      <thead>
+        <tr><th style="width:24%">Round 2 Tell</th><th style="width:38%">Fix Implemented</th><th style="width:26%">Live Round 3 Proof</th><th style="width:12%">Status</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1. Form POSTs without <code>_csrf</code></strong></td>
+          <td>Seed-signed 32-hex <code>_csrf</code>; rejects missing/forged (<code>0000...</code>) with <code>403</code>, <code>multipart</code> with <code>415</code>, exact 4096 B enforced</td>
+          <td><code>NO_CSRF=403</code>, <code>FORGED=403</code>, <code>MULTIPART=415</code>, real token <code>200</code></td>
+          <td><span class="b-ok">CLOSED</span></td>
+        </tr>
+        <tr>
+          <td><strong>2. Static <code>session_id</code> &amp; JWT</strong></td>
+          <td>Fresh CSPRNG <code>sess_...</code>, cookie, JWT <code>jti</code> &amp; signature per login; registered as canaries; AI rewrite skipped on POST</td>
+          <td><code>sess_e771...</code> vs <code>sess_c339...</code>; distinct JWT sigs &amp; <code>jti</code></td>
+          <td><span class="b-ok">CLOSED</span></td>
+        </tr>
+        <tr>
+          <td><strong>3. Frozen / shrinking <code>total_count</code></strong></td>
+          <td>Time-based table growth; <code>?page=</code> clamped to <code>[1, 100000]</code>; past-end pages return <code>items: []</code>, <code>has_more: false</code></td>
+          <td>Steady <code>7356</code> on revisit; <code>page=999...999</code> &rarr; <code>100000</code>, <code>items: []</code></td>
+          <td><span class="b-ok">CLOSED</span></td>
+        </tr>
+        <tr>
+          <td><strong>4. OpenAPI version drift</strong></td>
+          <td><code>deploymentApiVersion(seed)</code> keyed on seed only; survives automatic mid-crawl epoch bumps</td>
+          <td>Old-epoch &amp; new-epoch schemas report identical version</td>
+          <td><span class="b-ok">CLOSED</span></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="card accent-blue" style="padding: 12px 18px;">
+    <div style="font-size:13.2px; color:#cbd5e1; line-height:1.45;">
+      <strong class="blue">Round 3 Live Auth-Gated Labyrinth (<code>AUTH_GATE_LABYRINTH=true</code>):</strong> Unauthenticated hops and junk <code>Cookie: a=b</code> returned fast <code>401 + WWW-Authenticate: Bearer</code>; replaying harvested <code>AKIA</code> keys unlocked <strong>26 hops</strong> (52 hits, 27.2 s trapped, 3/3 canary replays caught, 50 CRITICAL alerts, 100% <code>404</code> stealth).
     </div>
   </div>
   <div class="footer">
-    <span>Round 3: 52 hits · 26 labyrinth hops · ~21,911 tokens burned · 50 CRITICAL alerts · 133/133 tests (96.37% cov)</span>
+    <span>Verified on commit 3536531 · 133/133 tests passing (96.37% line cov) · GitHub CI green</span>
     <span>11 / 12</span>
   </div>
 </section>

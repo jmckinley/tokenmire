@@ -465,13 +465,13 @@
   <div class="card" style="padding: 14px 18px; margin-top: 6px;">
     <table>
       <thead>
-        <tr><th style="width:46%">Verification Check</th><th style="width:24%">Initial Build</th><th style="width:30%">Hardened Build (<code>4bec752</code>)</th></tr>
+        <tr><th style="width:46%">Verification Check</th><th style="width:24%">Initial Build</th><th style="width:30%">Hardened Build (Round 3)</th></tr>
       </thead>
       <tbody>
         <tr>
-          <td>Full Test Suite (including 26 Claude Code adversarial tests)</td>
+          <td>Full Test Suite (Claude Code + Fable adversarial tests)</td>
           <td><span class="badge-fail">21 / 26 FAIL</span></td>
-          <td><span class="badge-pass">75 / 75 PASS (96.1% lines)</span></td>
+          <td><span class="badge-pass">133 / 133 PASS (96.4% lines)</span></td>
         </tr>
         <tr>
           <td>Offline <code>openssl pkey -pubout</code> on synthetic TLS private key</td>
@@ -497,6 +497,11 @@
           <td><code>HEAD</code>/<code>GET</code> byte parity, static stability &amp; single-tenant domain</td>
           <td><span class="badge-fail">MISMATCHED</span></td>
           <td><span class="badge-pass">RFC 9110 CONSISTENT</span></td>
+        </tr>
+        <tr>
+          <td>Round 2 Fable Tells (signed <code>_csrf</code>, CSPRNG session/JWT, pagination, OpenAPI)</td>
+          <td><span class="badge-fail">4 TELLS OPEN</span></td>
+          <td><span class="badge-pass">ALL 4 CLOSED &amp; VERIFIED</span></td>
         </tr>
         <tr>
           <td>Cloudflare Workers upstream <code>/robots.txt</code> &amp; <code>request.signal</code></td>
