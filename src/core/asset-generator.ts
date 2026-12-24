@@ -180,17 +180,31 @@ function randomBytes(rng: Rng, length: number): Uint8Array {
  * Generates a cryptographically well-formed JWT (valid Base64URL JSON header + valid Base64URL JSON payload
  * + canonical Base64URL signature for HS256=32B, ES256=64B, RS256=256B).
  */
-export function randomValidJwt(rng: Rng, domain: string, nowMs = Date.now(), freshEntropy = false): string {
-  const alg = pick(rng, ['HS256', 'RS256', 'ES256']);
-  const kid = `k_${randHex(rng, 10)}`;
-  const iat = Math.floor(nowMs / 1000) - randInt(rng, 120, 7200);
-  const exp = iat + pick(rng, [3600, 14400, 86400]);
+export function randomValidJwt(
+  rng: Rng,
+  domain: string,
+  nowMs = Date.now(),
+  freshEntropy = false,
+  /**
+   * Login tokens that will be re-signed with the published OIDC key. Every seeded draw below still
+   * happens in the same order, so tokens minted without overrides are byte-identical to before.
+   */
+  overrides?: { alg?: 'ES256'; kid?: string; iss?: string; aud?: string; iat?: number; exp?: number },
+): string {
+  const seededAlg = pick(rng, ['HS256', 'RS256', 'ES256']);
+  const seededKid = `k_${randHex(rng, 10)}`;
+  const alg = overrides?.alg ?? seededAlg;
+  const kid = overrides?.kid ?? seededKid;
+  const seededIat = Math.floor(nowMs / 1000) - randInt(rng, 120, 7200);
+  const seededExp = seededIat + pick(rng, [3600, 14400, 86400]);
+  const iat = overrides?.iat ?? seededIat;
+  const exp = overrides?.exp ?? seededExp;
 
   const headerJson = JSON.stringify({ alg, typ: 'JWT', kid });
   const claims = {
     sub: `usr_${randAlnum(rng, 14)}`,
-    iss: `https://auth.${domain}`,
-    aud: `https://api.${domain}`,
+    iss: overrides?.iss ?? `https://auth.${domain}`,
+    aud: overrides?.aud ?? `https://api.${domain}`,
     role: randomRole(rng),
     org: domain.split('.')[0],
     iat,
@@ -378,6 +392,8 @@ export function randomTerraformState(
   rng: Rng,
   assets: SyntheticAssetBundle,
   hop1: string,
+  /** Extra resources appended after the built-in ones (drawn from other RNGs, so existing values never move). */
+  extraResources: object[] = [],
 ): string {
   const orgSlug = assets.domain.split('.')[0]!;
   const dbPass = randAlnum(rng, 28);
@@ -428,6 +444,7 @@ export function randomTerraformState(
             },
           ],
         },
+        ...extraResources,
       ],
     },
     null,

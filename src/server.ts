@@ -31,6 +31,13 @@ server.listen(port, () => {
     console.log(`[tokenmire] live dashboard: http://localhost:${port}${prefix}/dashboard (Authorization: Bearer <DASHBOARD_TOKEN>)`);
     console.log(`[tokenmire] SIEM feeds:     ${prefix}/siem/{ndjson,cef,ecs,ocsf,stix,canaries,ioc}`);
   }
+  if (catalog.lures.length > 0) {
+    const rootMode = config.rootLures ?? 'auto';
+    console.log(`[tokenmire] AI lures: ${catalog.lures.length} polymorphic paths; fixed /mcp + /v1/* ${rootMode === 'off' ? 'not claimed' : 'claimed'} (ROOT_LURES=${rootMode}, standalone server)`);
+    for (const l of catalog.lures.filter((x) => x.template === 'mcp-endpoint' || x.template === 'llm-models' || x.template === 'oidc-config').slice(0, 3)) {
+      console.log(`  - [${l.category}] ${l.path}`);
+    }
+  }
   console.log(`[tokenmire] sample decoy paths:`);
   for (const d of catalog.decoys.slice(0, 8)) {
     console.log(`  - [${d.category}] ${d.path}${d.advertisedInRobots ? ' (in robots.txt)' : ''}`);

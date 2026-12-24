@@ -6,7 +6,21 @@ export type DecoyCategory =
   | 'debug_telemetry'
   | 'graphql_internal'
   | 'crypto_infra'
-  | 'labyrinth_hop';
+  | 'labyrinth_hop'
+  | 'ai_mcp'
+  | 'ai_llm_api'
+  | 'ai_config'
+  | 'oidc_discovery';
+
+/** Policy for the fixed well-known lure paths (ROOT_LURE_PATHS). 'auto' claims them only when standalone. */
+export type RootLureMode = 'auto' | 'on' | 'off';
+/** Protocol-level attacker actions observed on a v2 lure. */
+export type AgentAction =
+  | 'mcp_tool_call'
+  | 'llm_inference'
+  | 'graphql_mutation'
+  | 'oidc_token_request'
+  | 'llm_foreign_key_probe';
 
 export type TrustedProxyMode = 'none' | 'cloudflare' | 'xff';
 export type AlertFormat = 'auto' | 'slack' | 'discord' | 'pagerduty' | 'generic';
@@ -24,7 +38,13 @@ export type CanaryType =
   | 'git_token'
   | 'npm_token'
   | 'seed_password'
-  | 'recovery_code';
+  | 'recovery_code'
+  | 'openai_key'
+  | 'anthropic_key'
+  | 'google_ai_key'
+  | 'hf_token'
+  | 'llm_gateway_key'
+  | 'mcp_token';
 
 export interface CanaryArtifact {
   type: CanaryType;
@@ -132,6 +152,13 @@ export interface TarpitConfig {
    * and are offered to KV again the next time they are served.
    */
   maxKvWritesPerIpPerMinute: number;
+  /** Master switch for the MCP, LLM gateway, AI-config and OIDC lures (default true). */
+  enableAiLures?: boolean;
+  /**
+   * Policy for the fixed paths /v1/models, /v1/chat/completions and /mcp (default 'auto').
+   * 'auto' claims them only when the engine is standalone (no origin behind it); 'on' always; 'off' never.
+   */
+  rootLures?: RootLureMode;
 }
 
 /** Minimal Cloudflare Workers KV surface used for cross-isolate canary sharing. */
@@ -155,6 +182,23 @@ export interface DecoyCatalog {
   decoys: GeneratedDecoy[];
   byPath: Map<string, GeneratedDecoy>;
   robotsPaths: string[];
+  /** v2 protocol lures (seed + window derived, epoch independent). Never counted in `decoys`; indexed in `byPath`. */
+  lures: GeneratedDecoy[];
+}
+
+export interface AgentProtocolInfo {
+  kind: 'mcp' | 'openai' | 'graphql' | 'oidc';
+  /** JSON-RPC method, or 'chat.completions' / 'models' / 'token'. */
+  method?: string;
+  /** tools/call name, sanitised, <= 64 chars. */
+  tool?: string;
+  /** Only set when the model is in the served model list. */
+  model?: string;
+  operation?: 'query' | 'mutation' | 'subscription' | 'introspection';
+  /** MCP clientInfo "name/version", sanitised, <= 64 chars. */
+  client?: string;
+  /** Masked foreign key plus 8 hex of its SHA-256. Never the full key. */
+  foreignKeyHint?: string;
 }
 
 export interface AttackerSessionSummary {
@@ -198,6 +242,7 @@ export interface TarpitEvent {
   severity: AlertSeverity;
   triggerReason: string;
   capturedSnippet?: string;
+  agentProtocol?: AgentProtocolInfo;
   session: AttackerSessionSummary;
 }
 
@@ -240,6 +285,8 @@ export const DEFAULT_CONFIG: TarpitConfig = {
   tarpitMode: 'tarpit',
   headMatchTtfb: false,
   maxKvWritesPerIpPerMinute: 20,
+  enableAiLures: true,
+  rootLures: 'auto',
 };
 
 /**

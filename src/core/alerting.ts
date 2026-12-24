@@ -1,4 +1,5 @@
 import type {
+  AgentAction,
   AlertFormat,
   AlertSeverity,
   AttackerSessionSummary,
@@ -43,6 +44,17 @@ export function resolveAlertFormat(config: TarpitConfig): Exclude<AlertFormat, '
   return 'generic';
 }
 
+/** Agent actions that are critical on their own. A foreign-key probe is deliberately absent (high only). */
+const AGENT_ACTION_REASONS: Partial<Record<AgentAction, string>> = {
+  mcp_tool_call: 'mcp_tool_invoked_in_tarpit',
+  llm_inference: 'llmjacking_inference_attempt',
+  graphql_mutation: 'graphql_mutation_in_tarpit',
+  oidc_token_request: 'credential_submission_in_tarpit',
+};
+
+/** Actions whose own trigger reason outranks the generic canary-replay reason. */
+const CANARY_GATED_ACTIONS: ReadonlySet<AgentAction> = new Set<AgentAction>(['mcp_tool_call', 'llm_inference']);
+
 export function classifySeverity(params: {
   category: DecoyCategory;
   artexIndicators: string[];
@@ -51,15 +63,28 @@ export function classifySeverity(params: {
   burstCount2s: number;
   sessionHitCount: number;
   sessionLabyrinthHits: number;
+  agentAction?: AgentAction;
 }): { severity: AlertSeverity; triggerReason: string } {
+  const actionReason = params.agentAction ? AGENT_ACTION_REASONS[params.agentAction] : undefined;
   if (params.canaryReplayCount > 0) {
-    return { severity: 'critical', triggerReason: 'canary_asset_replayed_by_agent' };
+    // A tool call or inference attempt is only reachable with a canary credential, so the generic replay
+    // reason would always shadow it. Name the action; the replay stays visible in the canary indicators.
+    const specific = params.agentAction && CANARY_GATED_ACTIONS.has(params.agentAction) ? actionReason : undefined;
+    return { severity: 'critical', triggerReason: specific ?? 'canary_asset_replayed_by_agent' };
+  }
+  if (actionReason) {
+    return { severity: 'critical', triggerReason: actionReason };
   }
   if (params.isCredentialAttempt) {
     return { severity: 'critical', triggerReason: 'credential_submission_in_tarpit' };
   }
   if (params.artexIndicators.some((i) => !i.startsWith('behavior:'))) {
     return { severity: 'critical', triggerReason: 'known_aof_indicator_in_tarpit' };
+  }
+  // Key-checker farms probe LLM endpoints with other people's keys all day: high, never critical,
+  // however many times the same client comes back
+  if (params.agentAction === 'llm_foreign_key_probe') {
+    return { severity: 'high', triggerReason: 'llm_foreign_key_probe' };
   }
   if (params.sessionHitCount >= 3 || params.sessionLabyrinthHits >= 2 || params.burstCount2s >= 3) {
     return { severity: 'critical', triggerReason: 'sustained_autonomous_agent_loop' };
@@ -209,6 +234,7 @@ export class SessionAndAlertManager {
     bytesServed: number;
     tokensBurned: number;
     dripMs: number;
+    agentAction?: AgentAction;
   }): { session: AttackerSessionSummary; severity: AlertSeverity; triggerReason: string } {
     const clusterKey = params.fingerprint?.ja4
       ? `ja4:${params.fingerprint.ja4}`
@@ -283,6 +309,7 @@ export class SessionAndAlertManager {
       burstCount2s: params.burstCount2s,
       sessionHitCount: s.hitCount,
       sessionLabyrinthHits: s.labyrinthHits,
+      agentAction: params.agentAction,
     });
 
     const summary: AttackerSessionSummary = {

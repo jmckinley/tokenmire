@@ -44,6 +44,14 @@ export function formatCefEvent(event: TarpitEvent): string {
     `cs1Label=DecoyCategory`,
     `cs2=${cefExtEscape(event.artexIndicators.join(',') || 'none')}`,
     `cs2Label=ArtexIndicators`,
+    ...(event.agentProtocol
+      ? [
+          `cs5=${cefExtEscape(`${event.agentProtocol.kind}:${event.agentProtocol.method ?? event.agentProtocol.operation ?? '-'}`)}`,
+          `cs5Label=AgentProtocol`,
+          `cs6=${cefExtEscape(event.agentProtocol.tool ?? event.agentProtocol.model ?? event.agentProtocol.foreignKeyHint ?? '-')}`,
+          `cs6Label=AgentProtocolDetail`,
+        ]
+      : []),
     `rt=${Date.parse(event.timestamp)}`,
   ].join(' ');
 
@@ -90,6 +98,7 @@ export function formatEcsEvent(event: TarpitEvent): Record<string, unknown> {
       indicators: event.artexIndicators,
       session: event.session,
     },
+    ...(event.agentProtocol ? { tokenmire: { agent_protocol: event.agentProtocol } } : {}),
   };
 }
 
@@ -173,6 +182,7 @@ export function formatOcsfEvent(event: TarpitEvent): Record<string, unknown> {
       inter_request_ms: event.interRequestMs,
       burst_count_2s: event.burstCount2s,
       session: event.session,
+      ...(event.agentProtocol ? { agent_protocol: event.agentProtocol } : {}),
     },
   };
 }

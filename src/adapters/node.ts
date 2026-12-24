@@ -4,16 +4,24 @@ import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import { TarpitEngine } from '../core/tarpit-engine.ts';
 import type { TarpitConfig, TarpitEvent } from '../core/types.ts';
 
-const MAX_CAPTURED_BODY_BYTES = 4096;
+/**
+ * Upper bound forwarded to the engine. The engine re-caps per category: 16 KB for the protocol lures
+ * (GraphQL, MCP, LLM gateway, OIDC), 4 KB for everything else.
+ */
+const MAX_CAPTURED_BODY_BYTES = 16_384;
 
 const SAFE_HOST_RE = /^(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::\d{1,5})?$/;
 
-function safeParseNodeUrl(req: http.IncomingMessage): URL {
+function safeParseNodeUrl(req: http.IncomingMessage, trustForwardedProto = false): URL {
   const rawPath = '/' + (req.url ?? '/').replace(/^\/+/, '');
   const rawHost = (req.headers.host ?? '').trim();
   const safeHost = SAFE_HOST_RE.test(rawHost) ? rawHost : 'localhost';
+  // Behind a trusted TLS terminator the client used https: emitted URLs (OIDC issuer, gateway base URL)
+  // must say so too, or discovery issuer validation fails
+  const forwarded = trustForwardedProto ? String(req.headers['x-forwarded-proto'] ?? '').split(',')[0]!.trim().toLowerCase() : '';
+  const scheme = forwarded === 'https' ? 'https' : 'http';
   try {
-    return new URL(rawPath, `http://${safeHost}`);
+    return new URL(rawPath, `${scheme}://${safeHost}`);
   } catch {
     return new URL(rawPath, 'http://localhost');
   }
@@ -50,7 +58,7 @@ async function nodeReqToWebRequest(
 
   let body: Uint8Array<ArrayBuffer> | undefined;
   if (method !== 'GET' && method !== 'HEAD') {
-    // +1 byte so the engine can tell a body of exactly 4096 bytes from one that exceeded the cap
+    // +1 byte so the engine can tell a body of exactly the cap from one that exceeded it
     const limited = await readLimitedNodeBody(req, MAX_CAPTURED_BODY_BYTES + 1);
     if (limited.length > 0) {
       body = new Uint8Array(limited);
@@ -112,7 +120,12 @@ async function sendWebResponse(res: http.ServerResponse, webRes: Response): Prom
  */
 export function createTarpitMiddleware(
   config: TarpitConfig,
-  options?: { onEvent?: (event: TarpitEvent) => void; fetchFn?: typeof fetch },
+  options?: {
+    onEvent?: (event: TarpitEvent) => void;
+    fetchFn?: typeof fetch;
+    /** Nothing else serves this host (see TarpitEngine). Leave unset when mounted in front of real routes. */
+    standalone?: boolean;
+  },
 ) {
   const engine = new TarpitEngine(config, options);
 
@@ -121,7 +134,7 @@ export function createTarpitMiddleware(
     res: http.ServerResponse,
     next?: () => void,
   ): Promise<void> => {
-    const url = safeParseNodeUrl(req);
+    const url = safeParseNodeUrl(req, config.trustedProxy !== 'none');
     const method = (req.method ?? 'GET').toUpperCase();
 
     // Fast body-free pre-check: never consume req stream for non-decoy routes!
@@ -172,7 +185,8 @@ export function createTarpitServer(
   config: TarpitConfig,
   options?: { onEvent?: (event: TarpitEvent) => void; fetchFn?: typeof fetch },
 ): http.Server {
-  const middleware = createTarpitMiddleware(config, options);
+  // A standalone server has no origin behind it, so ROOT_LURES=auto may claim the fixed lure paths
+  const middleware = createTarpitMiddleware(config, { ...options, standalone: true });
   const server = http.createServer((req, res) => {
     void middleware(req, res).catch((err) => {
       if (!res.headersSent) {

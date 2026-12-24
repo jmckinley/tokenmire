@@ -1,6 +1,6 @@
 {
   "name": "tokenmire",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "TokenMire — Polymorphic passive tarpit, AI deception layer, and LLM token-burner to defend against ARTEX and autonomous AI hacking agents.",
   "type": "module",
   "license": "MIT",

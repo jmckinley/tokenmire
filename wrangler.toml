@@ -38,6 +38,11 @@ THROTTLE_AFTER_HITS = "1"
 # AI_BUSINESS_CONTEXT = "B2B SaaS payments & invoicing platform"
 # AI_MAX_CALLS_PER_HOUR = "30"
 # Put AI_API_KEY in Wrangler secrets: `npx wrangler secret put AI_API_KEY`
+# AI agent lures (MCP server, OpenAI-compatible gateway, AI config decoys, OIDC discovery/JWKS). Default true.
+# ENABLE_AI_LURES = "true"
+# Root lure paths /v1/models, /v1/chat/completions, /mcp: "auto" (default) serves them only when UPSTREAM_ORIGIN
+# is unset, "on" always (only if your origin does not use these paths), "off" never.
+# ROOT_LURES = "auto"
 # Optional upstream origin to proxy legitimate non-decoy traffic to
 # UPSTREAM_ORIGIN = "https://your-real-app.example.com"
 # Stealth Live Dashboard & Pull SIEM Feeds (disabled / 404 unless DASHBOARD_TOKEN is set via wrangler secret)

@@ -11,6 +11,7 @@ TokenMire is *intended* to operate as a passive defensive deception utility:
 
 - **No Active Counter-Exploitation:** The codebase is designed not to execute code on remote clients, deliver exploit payloads, scan inbound IPs, or embed offensive prompt-injection payloads.
 - **Synthetic Data Only:** Generated JWTs, AWS-formatted keys, hashes, database strings, and records are intended to be synthetic, non-functional decoys.
+- **Decoy OIDC Issuer:** The OIDC lure publishes a JWKS, and decoy admin logins return ES256 tokens that verify against it (audience `<org>-admin-console`, 1 hour lifetime). The signing key is derived from `TARPIT_SEED` and the rotation window; only its public half (`kty`, `crv`, `x`, `y`, `kid`, `alg`, `use`) is ever served. **Never configure a real relying party, API gateway, or service to trust a TokenMire issuer or JWKS**: anyone who submits a decoy login receives a validly signed token for it.
 - **Operator Responsibility:** You are solely responsible for reviewing the source code, testing in staging, configuring rate limits/caps (`MAX_CONCURRENT_PER_IP`, `AI_MAX_CALLS_PER_HOUR`), protecting your secrets (`TARPIT_SEED`, `DASHBOARD_TOKEN`, `AI_API_KEY`), and monitoring third-party cloud or AI API usage costs.
 
 ---

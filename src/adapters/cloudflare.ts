@@ -67,6 +67,9 @@ function getEngine(env: CloudflareEnv): { engine: TarpitEngine; config: TarpitCo
   cachedEngine = new TarpitEngine(config, {
     // Shared KV lets canaries issued by one isolate be recognized when replayed against another
     canaryStore: kv,
+    // No origin behind the Worker: under ROOT_LURES=auto the fixed lure paths can be claimed safely.
+    // With UPSTREAM_ORIGIN they are never claimed unless ROOT_LURES=on, and nothing is probed or proxied first.
+    standalone: !config.upstreamOrigin,
     onEvent(event) {
       console.log(JSON.stringify({ type: 'tokenmire_hit', ...event }));
     },

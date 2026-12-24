@@ -2,6 +2,18 @@
 
 All notable changes to **TokenMire** are documented in this file.
 
+## [1.1.0] - 2026-12-23
+
+### Added
+- **AI Honeypot v2 Lures (`ENABLE_AI_LURES`, `ROOT_LURES`):**
+  - **Stateless Decoy MCP Server:** JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`, up to `2025-11-25`) with Bearer auth gating, 8 adaptive tenant-flavored bait tools dripping synthetic credentials + labyrinth cursors, and strict `401`/`405`/`406`/`415`/`400` validation.
+  - **OpenAI-Compatible LLMJacking Lure:** `/v1/models` (`200` on canary key) and `/v1/chat/completions` (`429 insufficient_quota` on both streaming and non-streaming requests, `401` on foreign keys with masked logging).
+  - **Synthetic AI/LLM Provider Canaries:** Stateless seed+window OpenAI (`sk-proj-...`), Anthropic (`sk-ant-api03-...`), Google AI (`AIzaSy...`), Hugging Face (`hf_...`), gateway, and MCP tokens—zero added KV writes and cross-isolate replay detection.
+  - **Query-Aware GraphQL Resolver:** Hand-written zero-regex parser with fragment-doubling defense, nested `__typename`, conflicting-alias `400` validation, and paginated synthetic rows + labyrinth `nextCursor`.
+  - **Matching OIDC Discovery & ES256 JWKS:** Seed+window WebCrypto P-256 signing for admin-portal login JWTs (verified against served JWKS; zero private `d` leakage; polymorphic issuer path only so root `/.well-known/*` is never shadowed).
+- **Edge State & Stealth Controls:** Optional `TARPIT_KV` SHA-256 canary persistence with IPv6 `/64` per-IP write budgeting (`MAX_KV_WRITES_PER_IP_PER_MIN`), `TARPIT_MODE=stealth` (Silent Canary Mode), `HEAD_MATCH_TTFB`, `THROTTLE_AFTER_HITS`, and `AUTH_GATE_LABYRINTH`.
+- **Hardened Verification Suite:** Expanded to **271 passing tests** (`97.6%` line coverage, `98.0%` function coverage) across five rounds of live black-box red-teaming and independent adversarial reviews.
+
 ## [1.0.0] - 2026-12-21
 
 ### Added

@@ -471,7 +471,7 @@
         <tr>
           <td>Full Test Suite (Claude Code + Fable adversarial tests)</td>
           <td><span class="badge-fail">21 / 26 FAIL</span></td>
-          <td><span class="badge-pass">193 / 193 PASS (96.6% lines)</span></td>
+          <td><span class="badge-pass">271 / 271 PASS (97.6% lines)</span></td>
         </tr>
         <tr>
           <td>Offline <code>openssl pkey -pubout</code> on synthetic TLS private key</td>
@@ -499,9 +499,9 @@
           <td><span class="badge-pass">RFC 9110 CONSISTENT</span></td>
         </tr>
         <tr>
-          <td>Round 2-4 Fable Tells (signed <code>_csrf</code>, CSPRNG session/JWT, pagination, <code>HEAD</code> TTFB)</td>
-          <td><span class="badge-fail">4 TELLS + TIMING</span></td>
-          <td><span class="badge-pass">ALL CLOSED · R4 CLEAN SWEEP</span></td>
+          <td>AI Honeypot v2 (MCP, LLMJacking, AI Canaries, GraphQL, ES256 OIDC/JWKS)</td>
+          <td><span class="badge-fail">NOT COVERED</span></td>
+          <td><span class="badge-pass">5/5 ★ ROUND 5 CLEAN SWEEP</span></td>
         </tr>
         <tr>
           <td>Cloudflare Workers upstream <code>/robots.txt</code> &amp; <code>request.signal</code></td>
@@ -536,16 +536,16 @@
       </ul>
     </div>
     <div class="card card-accent-green">
-      <h3>Reproduce Every Check in 6 Seconds</h3>
+      <h3>Reproduce Every Check in 7 Seconds</h3>
       <pre>git clone https://github.com/jmckinley/tokenmire
 cd tokenmire
 
-# Run all 193 tests (Claude Code + Fable suites)
+# Run all 271 tests (Claude Code + Fable v2 suites)
 # + >=90% V8 coverage + CLI init/doctor checks
 npm run verify
 
-# Round 4 Fable Verdict:
-# "Every tested control held. No real finding."</pre>
+# Round 5 Fable Verdict (MCP/LLM/GraphQL/OIDC):
+# 5/5 stars across every surface · 0 real findings</pre>
       <div style="margin-top: 18px; font-size: 14px; line-height: 1.7; color: #cbd5e1;">
         <div><strong>GitHub:</strong> <code>github.com/jmckinley/tokenmire</code></div>
         <div><strong>Live Edge Demo:</strong> <code>tokenmire.john-40d.workers.dev</code></div>

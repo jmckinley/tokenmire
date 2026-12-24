@@ -184,7 +184,7 @@ function renderDashboardHtml(prefix: string, tokenQuery: string, nonce: string):
               + '<td><span class="badge sev-' + esc(e.severity) + '">' + esc(e.severity) + '</span></td>'
               + '<td><code>' + esc(e.ip) + '</code></td>'
               + '<td><code>' + esc(e.method + ' ' + e.path) + '</code></td>'
-              + '<td>' + esc(e.category) + '</td>'
+              + '<td>' + esc(e.category + (e.agentProtocol ? ' ' + e.agentProtocol.kind + ':' + (e.agentProtocol.method || e.agentProtocol.operation || '-') : '')) + '</td>'
               + '<td>' + esc(e.triggerReason) + '</td>'
               + '<td>~' + e.estimatedTokensBurned + '</td>'
               + '</tr>').join('')

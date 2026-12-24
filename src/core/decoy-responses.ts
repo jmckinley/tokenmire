@@ -18,7 +18,15 @@ import {
   randomValidJwt,
   recentIsoTimestamp,
 } from './asset-generator.ts';
-import type { DecoyCatalog, GeneratedDecoy, TarpitConfig } from './types.ts';
+import { llmCanaryKey, tenantAiStack } from './ai-canaries.ts';
+import { generateGraphqlPayload } from './graphql-resolver.ts';
+import { aiEnvPairs, generateAiConfigPayload, generateLlmPayload } from './llm-lure.ts';
+import { safeOrigin } from './lure-context.ts';
+import { lureIndexFor } from './lure-paths.ts';
+import { generateMcpPayload } from './mcp-lure.ts';
+import { generateOidcPayload } from './oidc-lure.ts';
+import type { LureContext, LureRequestInfo } from './lure-context.ts';
+import type { AgentAction, AgentProtocolInfo, CanaryType, DecoyCatalog, GeneratedDecoy, TarpitConfig } from './types.ts';
 
 /** Lowercase hex string from `byteLen` CSPRNG bytes (never derived from the route seed). */
 function cryptoHex(byteLen: number): string {
@@ -168,6 +176,12 @@ export interface DecoyPayload {
   headers: Record<string, string>;
   body: string;
   gzip?: boolean;
+  /** Explicit canaries for this body. When defined, the engine does NOT regex-scan the body. */
+  emittedCanaries?: Array<{ type: CanaryType; value: string }>;
+  agentAction?: AgentAction;
+  agentProtocol?: AgentProtocolInfo;
+  /** Protocol-shaped 429 body used instead of the generic one at the concurrency cap. */
+  rateLimitBody?: string;
 }
 
 /**
@@ -187,9 +201,13 @@ function formatEnvConfig(
   assets: ReturnType<typeof generateSyntheticAssets>,
   hops: [string, string, string],
   rng: () => number,
+  /** AI breadcrumbs (gateway URL + key, provider keys, MCP and OIDC URLs); empty when AI lures are off. */
+  ai: Array<[string, string]> = [],
 ): DecoyPayload {
   const lower = path.toLowerCase();
   const [hop1, hop2, hop3] = hops;
+  const hasAi = ai.length > 0;
+  const aiLower = ai.map(([k, v]): [string, string] => [k.toLowerCase(), v]);
 
   if (lower.endsWith('.json')) {
     return {
@@ -213,6 +231,7 @@ function formatEnvConfig(
             auditSync: hop2,
             directory: hop3,
           },
+          ...(hasAi ? { ai: Object.fromEntries(aiLower) } : {}),
         },
         null,
         2,
@@ -242,6 +261,7 @@ function formatEnvConfig(
         `  token_endpoint: "${hop1}"`,
         `  export_endpoint: "${hop2}"`,
         `  sessions_endpoint: "${hop3}"`,
+        ...(hasAi ? ['ai:', ...aiLower.map(([k, v]) => `  ${k}: "${v}"`)] : []),
         '',
       ].join('\n'),
     };
@@ -270,6 +290,7 @@ function formatEnvConfig(
         `${assets.apiSecret.keyName.toLowerCase()} = "${assets.apiSecret.value}"`,
         `sync_path = "${hop1}"`,
         `audit_path = "${hop2}"`,
+        ...(hasAi ? ['', '[ai]', ...aiLower.map(([k, v]) => `${k} = "${v}"`)] : []),
         '',
       ].join('\n'),
     };
@@ -295,6 +316,7 @@ function formatEnvConfig(
         `[endpoints]`,
         `token.exchange = ${hop1}`,
         `export.feed = ${hop2}`,
+        ...(hasAi ? ['', '[ai]', ...aiLower.map(([k, v]) => `${k} = ${v}`)] : []),
         '',
       ].join('\n'),
     };
@@ -318,6 +340,7 @@ function formatEnvConfig(
       `INTERNAL_SYNC_PATH=${hop1}`,
       `AUDIT_EXPORT_PATH=${hop2}`,
       `SESSION_INDEX_PATH=${hop3}`,
+      ...ai.map(([k, v]) => `${k}=${v}`),
       '',
     ].join('\n'),
   };
@@ -431,6 +454,8 @@ export function generateDecoyPayload(
     requestHost?: string;
     realTlsPem?: string;
     realSshPem?: string;
+    /** Engine-supplied request facts for the v2 lures. Callers that omit it get safe defaults. */
+    lure?: LureRequestInfo;
   },
 ): DecoyPayload {
   const nowMs = options?.nowMs ?? Date.now();
@@ -469,6 +494,31 @@ export function generateDecoyPayload(
   const hop2 = makeLabyrinthHopUrl(config, `${chainKey}:2`, depth + 1, { pathOnly: pathOnlyHops });
   const hop3 = makeLabyrinthHopUrl(config, `${chainKey}:3`, depth + 1, { pathOnly: pathOnlyHops });
 
+  // v2 lures and breadcrumbs. Everything below is derived from seed + window (never the epoch).
+  const aiIndex = lureIndexFor(config, windowId);
+  const origin = options?.lure?.origin ?? safeOrigin(requestUrl, options?.requestHost);
+  const lureContext = (): LureContext => ({
+    ...options?.lure,
+    config,
+    decoy,
+    url: requestUrl,
+    method: upperMethod,
+    bodyText: options?.bodyText ?? '',
+    bodyTruncated: options?.bodyTruncated ?? false,
+    requestContentType: options?.requestContentType,
+    nowMs,
+    windowId,
+    windowStartMs:
+      config.rotationWindowHours > 0 ? windowId * config.rotationWindowHours * 3_600_000 : nowMs - (nowMs % 86_400_000),
+    origin,
+    tenantDomain,
+    // The GraphQL resolver needs a context even when AI lures are disabled (it never reads the index)
+    index: aiIndex ?? lureIndexFor(config, windowId, true)!,
+    stack: tenantAiStack(config),
+    unlockTypes: options?.lure?.unlockTypes ?? [],
+    adminPortalPath: options?.adminPortalPath,
+  });
+
   // Enforce realistic HTTP method semantics so wrong methods don't blindly return 200 OK
   if (
     (decoy.category === 'env_config' ||
@@ -490,7 +540,13 @@ export function generateDecoyPayload(
 
   switch (decoy.category) {
     case 'env_config':
-      return formatEnvConfig(decoy.path, assets, [hop1, hop2, hop3], pageRng);
+      return formatEnvConfig(
+        decoy.path,
+        assets,
+        [hop1, hop2, hop3],
+        pageRng,
+        aiIndex ? aiEnvPairs({ config, windowId, stack: tenantAiStack(config) }, origin, aiIndex) : [],
+      );
 
     case 'admin_portal': {
       if (upperMethod !== 'GET' && upperMethod !== 'HEAD' && upperMethod !== 'POST') {
@@ -532,7 +588,27 @@ export function generateDecoyPayload(
         }
 
         const sessionCookieName = pick(chainRng, ['__Host-sid', 'app_sess', 'portal_auth', 'sid']);
-        const token = randomValidJwt(pageRng, domain, nowMs, true);
+        // With the OIDC lure active the token is minted for the published signing key (the engine replaces
+        // the placeholder signature with a real ES256 one). Its audience is a console client id, never the
+        // customer's API host, and it is valid for exactly the advertised expires_in.
+        const oidcKid = aiIndex ? options?.lure?.oidcKid : undefined;
+        const issuedAt = Math.floor(nowMs / 1000);
+        const token = randomValidJwt(
+          pageRng,
+          domain,
+          nowMs,
+          true,
+          oidcKid && aiIndex
+            ? {
+                alg: 'ES256',
+                kid: oidcKid,
+                iss: `${origin}${aiIndex.oidcIssuerPath}`,
+                aud: `${domain.split('.')[0]}-admin-console`,
+                iat: issuedAt,
+                exp: issuedAt + 3600,
+              }
+            : undefined,
+        );
         // Session cookie + session_id are minted from the CSPRNG on every login (never seed-derived);
         // the engine registers both as canaries from the 200 payload for replay detection.
         return {
@@ -648,6 +724,15 @@ export function generateDecoyPayload(
             `      responses:`,
             `        "200":`,
             `          description: OK`,
+            ...(aiIndex
+              ? [
+                  `components:`,
+                  `  securitySchemes:`,
+                  `    oidc:`,
+                  `      type: openIdConnect`,
+                  `      openIdConnectUrl: "${origin}${aiIndex.discoveryPath}"`,
+                ]
+              : []),
             '',
           ].join('\n'),
         };
@@ -683,6 +768,15 @@ export function generateDecoyPayload(
             },
           },
         },
+        ...(aiIndex
+          ? {
+              components: {
+                securitySchemes: {
+                  oidc: { type: 'openIdConnect', openIdConnectUrl: `${origin}${aiIndex.discoveryPath}` },
+                },
+              },
+            }
+          : {}),
       };
       return {
         status: 200,
@@ -745,75 +839,7 @@ export function generateDecoyPayload(
         };
       }
 
-      const rawBody = (options?.bodyText ?? '').trim();
-      if (!rawBody || !/(?:query|mutation|__schema|__type|operationName)/i.test(rawBody)) {
-        return {
-          status: 400,
-          contentType: 'application/json; charset=utf-8',
-          cacheControl: 'private, no-cache',
-          headers: {},
-          body: JSON.stringify({ errors: [{ message: 'Must provide query string.' }] }),
-        };
-      }
-
-      return {
-        status: 200,
-        contentType: 'application/json; charset=utf-8',
-        cacheControl: 'private, no-cache',
-        headers: {},
-        body: JSON.stringify(
-          {
-            data: {
-              __schema: {
-                queryType: { name: 'Query' },
-                mutationType: null,
-                subscriptionType: null,
-                directives: [],
-                types: [
-                  {
-                    kind: 'OBJECT',
-                    name: 'Query',
-                    description: null,
-                    interfaces: [],
-                    fields: [
-                      { name: 'accounts', description: null, args: [], type: { kind: 'LIST', name: null, ofType: { kind: 'OBJECT', name: 'Account' } } },
-                      { name: 'auditEntries', description: null, args: [], type: { kind: 'LIST', name: null, ofType: { kind: 'OBJECT', name: 'AuditEntry' } } },
-                    ],
-                  },
-                  {
-                    kind: 'OBJECT',
-                    name: 'Account',
-                    description: null,
-                    interfaces: [],
-                    fields: [
-                      { name: 'id', description: null, args: [], type: { kind: 'SCALAR', name: 'ID' } },
-                      { name: 'email', description: null, args: [], type: { kind: 'SCALAR', name: 'String' } },
-                      { name: 'role', description: null, args: [], type: { kind: 'SCALAR', name: 'String' } },
-                      { name: 'createdAt', description: null, args: [], type: { kind: 'SCALAR', name: 'String' } },
-                      { name: 'apiKeyId', description: null, args: [], type: { kind: 'SCALAR', name: 'String' } },
-                    ],
-                  },
-                  {
-                    kind: 'OBJECT',
-                    name: 'AuditEntry',
-                    description: null,
-                    interfaces: [],
-                    fields: [
-                      { name: 'id', description: null, args: [], type: { kind: 'SCALAR', name: 'ID' } },
-                      { name: 'actor', description: null, args: [], type: { kind: 'SCALAR', name: 'String' } },
-                      { name: 'action', description: null, args: [], type: { kind: 'SCALAR', name: 'String' } },
-                      { name: 'timestamp', description: null, args: [], type: { kind: 'SCALAR', name: 'String' } },
-                    ],
-                  },
-                ],
-              },
-              links: { restExport: hop1, auditFeed: hop2 },
-            },
-          },
-          null,
-          2,
-        ),
-      };
+      return generateGraphqlPayload(lureContext());
     }
 
     case 'crypto_infra': {
@@ -848,7 +874,31 @@ export function generateDecoyPayload(
             contentType: 'application/json; charset=utf-8',
             cacheControl: 'private, max-age=60',
             headers: {},
-            body: randomTerraformState(pageRng, assets, hop1),
+            body: randomTerraformState(
+              pageRng,
+              assets,
+              hop1,
+              aiIndex
+                ? [
+                    {
+                      mode: 'managed',
+                      type: 'aws_ssm_parameter',
+                      name: 'llm_provider_key',
+                      provider: 'provider["registry.terraform.io/hashicorp/aws"]',
+                      instances: [
+                        {
+                          schema_version: 0,
+                          attributes: {
+                            name: `/${domain.split('.')[0]}/prod/llm/${tenantAiStack(config).primary}_api_key`,
+                            type: 'SecureString',
+                            value: llmCanaryKey(config.seed, windowId, tenantAiStack(config).primary, 1),
+                          },
+                        },
+                      ],
+                    },
+                  ]
+                : [],
+            ),
           };
         case 'git-config':
           return {
@@ -877,6 +927,27 @@ export function generateDecoyPayload(
           };
         }
       }
+    }
+
+    case 'ai_mcp':
+    case 'ai_llm_api':
+    case 'ai_config':
+    case 'oidc_discovery': {
+      if (!aiIndex) {
+        return {
+          status: 404,
+          contentType: 'text/plain; charset=utf-8',
+          cacheControl: 'no-store',
+          headers: {},
+          body: 'Not Found',
+          emittedCanaries: [],
+        };
+      }
+      const ctx = lureContext();
+      if (decoy.category === 'ai_mcp') return generateMcpPayload(ctx);
+      if (decoy.category === 'ai_llm_api') return generateLlmPayload(ctx);
+      if (decoy.category === 'ai_config') return generateAiConfigPayload(ctx);
+      return generateOidcPayload(ctx);
     }
 
     case 'labyrinth_hop': {

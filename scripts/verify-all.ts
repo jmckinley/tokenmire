@@ -44,6 +44,8 @@ try {
     'tests/standards-conformance.test.ts',
     'tests/claude-independent-review.test.ts',
     'tests/enhancements.test.ts',
+    'tests/graphql-resolver.test.ts',
+    'tests/ai-honeypot-v2.test.ts',
   ]);
 
   runStep('CLI Init (Non-Interactive)', 'node', [

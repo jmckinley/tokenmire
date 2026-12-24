@@ -1,15 +1,16 @@
 import { createRng, keyedTag, pick, pickN, randInt } from './prng.ts';
 import type { Rng } from './prng.ts';
-import type { DecoyCatalog, DecoyCategory, GeneratedDecoy, TarpitConfig } from './types.ts';
+import { buildLures } from './lure-paths.ts';
+import type { DecoyCatalog, GeneratedDecoy, TarpitConfig } from './types.ts';
 
-const ENVIRONMENTS = [
+export const ENVIRONMENTS = [
   'prod', 'production', 'staging', 'stage', 'stg', 'dev', 'qa', 'uat',
   'preprod', 'sandbox', 'internal', 'corp', 'ops', 'infra', 'edge',
   'preview', 'canary', 'legacy', 'backup', 'dr', 'beta', 'private',
   'int', 'shared', 'core', 'blue', 'green', 'eu', 'us',
 ] as const;
 
-const SERVICES = [
+export const SERVICES = [
   'auth', 'billing', 'payments', 'ledger', 'users', 'accounts', 'identity',
   'sso', 'oauth', 'iam', 'vault', 'secrets', 'orders', 'inventory',
   'analytics', 'telemetry', 'metrics', 'sync', 'worker', 'scheduler',
@@ -34,7 +35,7 @@ const API_WORDS = [
   'redoc', 'service-spec', 'internal-api', 'contract', 'discovery',
 ] as const;
 
-const API_VERSIONS = ['v1', 'v2', 'v3', 'v1beta', 'v2alpha', 'internal', '2026-01'] as const;
+export const API_VERSIONS = ['v1', 'v2', 'v3', 'v1beta', 'v2alpha', 'internal', '2026-01'] as const;
 
 const BACKUP_DIRS = [
   'backup', 'backups', 'bak', 'dumps', 'exports', 'snapshots', 'archives',
@@ -81,9 +82,19 @@ const HOP_NOUNS = [
   'manifests', 'credentials', 'members', 'ledgers', 'snapshots', 'jobs',
 ] as const;
 
-const SEPARATORS = ['-', '_'] as const;
+export const SEPARATORS = ['-', '_'] as const;
 
-const ROOT_CATEGORIES: readonly Exclude<DecoyCategory, 'labyrinth_hop'>[] = [
+/** The seven catalog categories generated per window + epoch (v2 lure categories are built in lure-paths.ts). */
+export type RootCategory =
+  | 'env_config'
+  | 'admin_portal'
+  | 'api_schema'
+  | 'backup_dump'
+  | 'debug_telemetry'
+  | 'graphql_internal'
+  | 'crypto_infra';
+
+const ROOT_CATEGORIES: readonly RootCategory[] = [
   'env_config',
   'admin_portal',
   'api_schema',
@@ -102,7 +113,7 @@ function sanitizeSegment(input: string): string {
   return cleaned;
 }
 
-function getOrgPrefix(rng: Rng, orgHint?: string): string {
+export function getOrgPrefix(rng: Rng, orgHint?: string): string {
   if (orgHint && orgHint.trim().length > 0 && rng() < 0.65) {
     const seg = sanitizeSegment(orgHint.trim());
     if (seg.length > 0) return seg;
@@ -126,7 +137,7 @@ function recentDateToken(rng: Rng, nowMs: number): string {
 
 function generatePathForCategory(
   rng: Rng,
-  category: Exclude<DecoyCategory, 'labyrinth_hop'>,
+  category: RootCategory,
   nowMs: number,
   orgHint?: string,
 ): { path: string; template: string; label: string } {
@@ -294,7 +305,8 @@ export function getWindowId(config: TarpitConfig, nowMs = Date.now()): number {
 export function buildDecoyCatalog(config: TarpitConfig, nowMs = Date.now(), epoch = 0): DecoyCatalog {
   const windowId = getWindowId(config, nowMs);
   const orgKey = config.organizationHint ?? '';
-  const cacheKey = `${config.seed}|${orgKey}|${config.decoysPerCategory}|w${windowId}|e${epoch}`;
+  const aiLures = config.enableAiLures !== false;
+  const cacheKey = `${config.seed}|${orgKey}|${config.decoysPerCategory}|w${windowId}|e${epoch}|ai${aiLures ? 1 : 0}`;
   const cached = CATALOG_CACHE.get(cacheKey);
   if (cached) {
     // True LRU refresh
@@ -354,7 +366,15 @@ export function buildDecoyCatalog(config: TarpitConfig, nowMs = Date.now(), epoc
     robotsPaths.push(d.path);
   }
 
-  const catalog: DecoyCatalog = { effectiveSeed, windowId, epoch, decoys, byPath, robotsPaths };
+  // v2 lures come from their own seed + window RNG (never the catalog RNG, never the epoch): the 42 paths
+  // above stay byte-identical and a post-attack epoch bump cannot move an MCP/LLM/OIDC endpoint mid-chain.
+  const lures = aiLures ? buildLures(config, windowId) : [];
+  for (const lure of lures) {
+    const key = lure.path.toLowerCase();
+    if (!byPath.has(key)) byPath.set(key, lure);
+  }
+
+  const catalog: DecoyCatalog = { effectiveSeed, windowId, epoch, decoys, byPath, robotsPaths, lures };
   if (CATALOG_CACHE.size >= MAX_CACHE_ENTRIES) {
     const oldestKey = CATALOG_CACHE.keys().next().value;
     if (oldestKey) CATALOG_CACHE.delete(oldestKey);

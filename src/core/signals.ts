@@ -17,7 +17,18 @@ const REPLAY_CANDIDATE_PATTERNS: readonly RegExp[] = [
   /\bsess_[0-9a-f]{16}\b/g,
   /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}\b/g,
   /\b[0-9a-f]{16,64}\b/gi,
+  // v2 AI provider canaries. Each is a literal prefix plus fixed-count classes, so matching is linear.
+  // The exact OpenAI shape is needed because the generic sk-proj- pattern above is greedy over '.':
+  // a key followed by ".bak" would otherwise only be captured with the suffix attached.
+  /\bsk-proj-[A-Za-z0-9_-]{74}T3BlbkFJ[A-Za-z0-9_-]{74}\b/g,
+  /\bsk-ant-api03-[A-Za-z0-9_-]{93}AA\b/g,
+  /\bAIzaSy[A-Za-z0-9_-]{33}\b/g,
+  /\bhf_[A-Za-z]{34}\b/g,
+  /\bsk-[A-Za-z0-9]{48}\b/g,
 ];
+
+/** Body characters scanned for replayed canaries (the protocol lures' body cap). */
+export const REPLAY_BODY_SCAN_CAP = 16_384;
 
 /**
  * Extracts unique candidate canary token shapes from an incoming request's bounded auth headers,
@@ -33,8 +44,11 @@ export function extractReplayCandidates(request: Request, url: URL, bodyText: st
     cap(request.headers.get('x-auth-token')),
     cap(request.headers.get('x-vault-token')),
     cap(request.headers.get('x-api-token')),
+    cap(request.headers.get('x-goog-api-key')),
+    cap(request.headers.get('api-key')),
     cap(url.search),
-    cap(bodyText),
+    // Matches the 16 KB body the protocol lures read, so a canary late in a chat or GraphQL body is seen
+    cap(bodyText, REPLAY_BODY_SCAN_CAP),
   ];
 
   // If Authorization carries a Bearer JWT, also base64url-decode its payload to check jti
@@ -215,6 +229,8 @@ export function computeAiAgentScore(params: {
   burstCount2s: number;
   interRequestMs: number | null;
   sessionHitCount: number;
+  /** Request spoke an agent protocol (JSON-RPC MCP, chat completions, GraphQL mutation) at an unlinked path. */
+  isAgentProtocol?: boolean;
 }): number {
   let score = 15; // base score for hitting an unlinked polymorphic decoy
   if (params.canaryReplays > 0) score += 50;
@@ -224,6 +240,7 @@ export function computeAiAgentScore(params: {
   if (params.isCredentialAttempt) score += 20;
   if (params.interRequestMs !== null && params.interRequestMs <= 1000) score += 15;
   if (params.sessionHitCount >= 3) score += 15;
+  if (params.isAgentProtocol) score += 30;
   return Math.min(100, score);
 }
 
@@ -250,7 +267,23 @@ export function extractCanariesFromPayload(
 
   // Provider API secrets (Stripe, GitHub ghs_, Vault, OpenAI, Slack, SendGrid)
   for (const m of scanBody.matchAll(/\b((?:sk_live_|ghs_|hvs\.|sk-proj-|xoxb-|SG\.)[A-Za-z0-9._-]{16,})\b/g)) {
-    add('api_secret', m[1]!);
+    const value = m[1]!;
+    // Full-format OpenAI project keys (v2 canaries) get their own type; legacy 44-char values stay api_secret
+    add(value.length === 164 && value.indexOf('T3BlbkFJ') === 82 ? 'openai_key' : 'api_secret', value);
+  }
+
+  // v2 AI provider canaries (Anthropic, Google AI, Hugging Face) and the internal LLM gateway key
+  for (const m of scanBody.matchAll(/\b(sk-ant-api03-[A-Za-z0-9_-]{93}AA)\b/g)) {
+    add('anthropic_key', m[1]!);
+  }
+  for (const m of scanBody.matchAll(/\b(AIzaSy[A-Za-z0-9_-]{33})\b/g)) {
+    add('google_ai_key', m[1]!);
+  }
+  for (const m of scanBody.matchAll(/\b(hf_[A-Za-z]{34})\b/g)) {
+    add('hf_token', m[1]!);
+  }
+  for (const m of scanBody.matchAll(/\b(sk-[A-Za-z0-9]{48})\b/g)) {
+    add('llm_gateway_key', m[1]!);
   }
 
   // Git deploy tokens (ghp_...) and npm registry tokens (npm_...)

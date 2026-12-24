@@ -49,6 +49,11 @@ Open the printed dashboard URL (`http://localhost:8787/_tarpit/dashboard?token=.
 5. **Escalating Alerts, Stealth Dashboard & 7 SIEM Feeds**
    * Formats **Slack Block Kit**, **Discord Embeds**, **PagerDuty Events v2**, and generic JSON (`medium` -> `high` -> `critical`, bypassing cooldowns on escalation).
    * Pull and push feeds: **CEF**, **ECS**, **OCSF v1.3** (AWS Security Lake), **STIX 2.1**, **NDJSON**, **Canary Watchlists** (CloudTrail KQL/Splunk queries), and **WAF IP Blocklists (IOC)**.
+6. **AI Agent Lures (v2, on by default)**
+   * **MCP server** (stateless Streamable HTTP, Bearer-gated, protocol revisions up to `2025-11-25`), **OpenAI-compatible gateway** (`/v1/models` lists models; `/v1/chat/completions` always answers `429 insufficient_quota` as plain JSON, no inference and no SSE), **AI config decoys** (`.mcp.json`, gateway YAML, `.env.ai`), and **OIDC discovery + JWKS** under a per-deployment issuer path. Decoy admin logins return ES256 tokens that verify against that JWKS.
+   * The **GraphQL decoy** parses real queries (regex-free parser with hard budgets): it returns exactly the selected fields, paginated synthetic rows with canary keys, and introspection only when asked.
+   * Fake OpenAI / Anthropic / Google AI / Hugging Face keys and the gateway key are derived from `TARPIT_SEED` + rotation window, so any isolate detects a replay with **zero KV writes**. Using one is `CRITICAL`; presenting an unknown key to the LLM lure is `HIGH` and only a masked hint is logged. Lure paths and keys do not change on an epoch refresh.
+   * Everything is passive: no instructions to clients, no outbound calls, no third-party URLs.
 
 ### Operating Modes & Edge Tuning
 
@@ -57,13 +62,15 @@ Open the printed dashboard URL (`http://localhost:8787/_tarpit/dashboard?token=.
 | `TARPIT_MODE` | `tarpit` | `stealth` (Silent Canary Mode) defaults `BASE_TTFB_MS=0`, `DRIP_DELAY_MS=0`, `DRIP_CHUNKS=1`, so decoys answer at wire speed with no `HEAD`/`GET` or `404`/`200` timing tell. Decoys, labyrinth hops, signed `_csrf`, canary replay detection, alerts and SIEM feeds all stay on. Explicitly set timing vars still win, so remove them from `.env` / `wrangler.toml` when switching (`npm run doctor` warns if they are left in). |
 | `HEAD_MATCH_TTFB` | `false` | `true` makes decoy `HEAD` wait the same TTFB as `GET` (capped at 10 s, abortable, no body, identical `Content-Length`). Applies whenever the effective `BASE_TTFB_MS` is above 0 (so not in stealth mode unless you set latency explicitly); never applied to `401`s or warm-up hits below `THROTTLE_AFTER_HITS`. When on, `HEAD` also gets the same `429` as `GET` at the concurrency cap. |
 | `MAX_KV_WRITES_PER_IP_PER_MIN` | `20` | Per-isolate, per-IP (IPv6: per /64) rate limit (0..1000) on canary writes to `TARPIT_KV`. It helps protect KV write volume from one client spamming logins; it is not a global or daily quota. Over-budget canaries are still tracked in memory on the isolate that issued them and are offered to KV again the next time they are served; `0` turns KV writes off and keeps reads. |
+| `ENABLE_AI_LURES` | `true` | `false` removes the v2 lures (MCP, LLM gateway, AI config files, OIDC) and their breadcrumbs in `.env` / tfstate / OpenAPI decoys; login tokens go back to unsigned decoys. |
+| `ROOT_LURES` | `auto` | Controls the well-known root paths `/v1/models`, `/v1/chat/completions` and `/mcp` (never `/.well-known/*`). `auto` claims them only when TokenMire is standalone (Worker without `UPSTREAM_ORIGIN`, or `createTarpitServer`), so those fixed paths never shadow a real app behind it; `on` always claims them (only if your origin does not serve them); `off` never. Polymorphic lure paths are served in every mode, ahead of the origin like any other decoy path. Each one carries a seed-derived service, environment or org segment (for example `/api/v2/billing/mcp`, never a bare `/api/v1/mcp` or `/api/v1/ai`), so a collision with a real route is unlikely but not impossible: check the current catalog if your origin uses similar paths. |
 
 ---
 
 ## Deployment & Integration Guides
 
 See **[docs/SETUP.md](./docs/SETUP.md)** for copy-paste guides covering:
-* Cloudflare Workers (in front of an existing site — note: in-memory session/canary/telemetry state is per-isolate on Workers; push webhooks and push SIEM work globally, while pull dashboard/canary feeds reflect the hit isolate; Durable Objects/KV backing is tracked in [CONTRIBUTING.md](./CONTRIBUTING.md))
+* Cloudflare Workers (in front of an existing site — optional `TARPIT_KV` shares SHA-256 hashed canaries globally across isolates with a per-IP/IPv6 `/64` write budget, stateless AI canaries need zero KV writes, and push webhooks + push SIEM work globally)
 * Express / Node.js middleware (skips non-decoy routes before touching request bodies)
 * Docker Compose & Nginx sidecar (`ghcr.io/jmckinley/tokenmire:latest`)
 * Slack, Discord, and PagerDuty webhooks
@@ -77,8 +84,8 @@ See **[docs/SETUP.md](./docs/SETUP.md)** for copy-paste guides covering:
 npm run init                                     # Interactive setup wizard -> writes 0600 .env
 npm run doctor                                   # Preflight config validator (pass/warn/fail)
 npm run dev                                      # Start local server (auto-loads .env)
-npm run verify                                   # Full verification harness (49 tests, >=90% V8 coverage, CLI init/doctor)
-npm run test:coverage                            # Run 49 tests with V8 coverage thresholds
+npm run verify                                   # Full verification harness (271 tests, >=90% V8 coverage, CLI init/doctor)
+npm run test:coverage                            # Run 271 tests with V8 coverage thresholds
 node src/cli.ts paths --seed <seed> --org acme   # Preview polymorphic decoy catalog
 node src/cli.ts test-alert --format slack        # Preview or send a test alert (--webhook <url> --send)
 node scripts/demo-attack.ts http://localhost:8787 # Simulate an automated agent loop

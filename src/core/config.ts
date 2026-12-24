@@ -4,7 +4,15 @@ import {
   MAX_KV_WRITES_PER_IP_PER_MIN_LIMIT,
   STEALTH_TIMING_DEFAULTS,
 } from './types.ts';
-import type { AiProvider, AlertFormat, SiemFormat, TarpitConfig, TarpitMode, TrustedProxyMode } from './types.ts';
+import type {
+  AiProvider,
+  AlertFormat,
+  RootLureMode,
+  SiemFormat,
+  TarpitConfig,
+  TarpitMode,
+  TrustedProxyMode,
+} from './types.ts';
 import { generateEphemeralSeed } from './prng.ts';
 
 const VALID_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
@@ -57,6 +65,12 @@ export function parseTarpitMode(val: string | undefined, fallback: TarpitMode = 
   const norm = val?.trim().toLowerCase();
   if (norm === 'tarpit' || norm === 'stealth') return norm;
   return fallback;
+}
+
+/** Parses ROOT_LURES; anything other than on/off (including unset) is 'auto'. */
+export function parseRootLureMode(val: string | undefined): RootLureMode {
+  const norm = val?.trim().toLowerCase();
+  return norm === 'on' || norm === 'off' ? norm : 'auto';
 }
 
 /** Clamps the per-IP KV write budget to a whole number in 0..1000 (non-finite values fall back to the default). */
@@ -168,5 +182,7 @@ export function configFromEnv(env: Record<string, string | undefined>): TarpitCo
     siemPushFormat: parseSiemFormat(env.SIEM_PUSH_FORMAT, DEFAULT_CONFIG.siemPushFormat),
     throttleAfterHits: Math.max(1, Math.floor(parseNum(env.THROTTLE_AFTER_HITS, DEFAULT_CONFIG.throttleAfterHits ?? 1))),
     authGateLabyrinth: parseBool(env.AUTH_GATE_LABYRINTH, DEFAULT_CONFIG.authGateLabyrinth ?? false),
+    enableAiLures: parseBool(env.ENABLE_AI_LURES, true),
+    rootLures: parseRootLureMode(env.ROOT_LURES),
   };
 }

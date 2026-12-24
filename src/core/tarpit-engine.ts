@@ -1,7 +1,12 @@
-import { buildDecoyCatalog, makeLabyrinthHopUrl, matchDecoyUrl } from './path-generator.ts';
+import { buildDecoyCatalog, getWindowId, makeLabyrinthHopUrl, matchDecoyUrl } from './path-generator.ts';
 import { buildRobotsTxt, generateDecoyPayload, parsePageDepth } from './decoy-responses.ts';
 import type { DecoyPayload } from './decoy-responses.ts';
-import { getOrGenerateWindowKeys } from './crypto-keys.ts';
+import { getOidcSigningKey, getOrGenerateWindowKeys, signEs256, verifyOidcJwt } from './crypto-keys.ts';
+import { hasLlmKeyMarker, isStatelessCanaryShape, STATELESS_CANARY_TYPES, statelessLlmCanaries } from './ai-canaries.ts';
+import { claimsRootLures, matchRootLure } from './lure-paths.ts';
+import { safeOrigin } from './lure-context.ts';
+import { maskKey } from './llm-lure.ts';
+import type { OidcPublicJwk, OidcSigningKey } from './crypto-keys.ts';
 import { SessionAndAlertManager } from './alerting.ts';
 import { AiDecoySynthesizer } from './ai-synthesizer.ts';
 import { SiemPushForwarder, TelemetryStore } from './siem.ts';
@@ -15,7 +20,16 @@ import {
   extractClientFingerprint,
   extractReplayCandidates,
 } from './signals.ts';
-import type { CanaryArtifact, CanaryType, KvNamespaceLike, TarpitConfig, TarpitEvent } from './types.ts';
+import type {
+  CanaryArtifact,
+  CanaryType,
+  DecoyCatalog,
+  DecoyCategory,
+  GeneratedDecoy,
+  KvNamespaceLike,
+  TarpitConfig,
+  TarpitEvent,
+} from './types.ts';
 
 export interface HandleResult {
   matched: boolean;
@@ -58,8 +72,95 @@ export function detectArtexIndicators(request: Request, url: URL): string[] {
   return indicators;
 }
 
-const AUTH_HEADER_NAMES = ['authorization', 'x-api-key', 'x-auth-token', 'x-vault-token', 'x-api-token', 'cookie'] as const;
-const AUTH_QUERY_PARAMS = ['key', 'token'] as const;
+const AUTH_HEADER_NAMES = [
+  'authorization',
+  'x-api-key',
+  'x-auth-token',
+  'x-vault-token',
+  'x-api-token',
+  'cookie',
+  'x-goog-api-key',
+  'api-key',
+] as const;
+const AUTH_QUERY_PARAMS = ['key', 'token', 'api_key'] as const;
+
+/** Protocol lures that need more than the default 4 KB body (introspection queries, chat bodies, JSON-RPC). */
+const LARGE_BODY_CATEGORIES: ReadonlySet<DecoyCategory> = new Set<DecoyCategory>([
+  'graphql_internal',
+  'ai_mcp',
+  'ai_llm_api',
+  'oidc_discovery',
+]);
+const LARGE_BODY_CAP = 16_384;
+/** Categories whose bodies are protocol-exact: optional AI synthesis must never overwrite them. */
+const NO_AI_SYNTHESIS: ReadonlySet<DecoyCategory> = new Set<DecoyCategory>([
+  'graphql_internal',
+  'ai_mcp',
+  'ai_llm_api',
+  'ai_config',
+  'oidc_discovery',
+]);
+/**
+ * v2 lure categories: credential-bearing query parameters and form fields are redacted before the query
+ * string and the body snippet are logged (they may be a third party's real credentials).
+ */
+const REDACT_QUERY_CATEGORIES: ReadonlySet<DecoyCategory> = new Set<DecoyCategory>([
+  'ai_mcp',
+  'ai_llm_api',
+  'ai_config',
+  'oidc_discovery',
+]);
+/** Matched against the percent-decoded parameter name, so an encoded name (%6bey) cannot slip through. */
+const SENSITIVE_PARAM_RE = /^(?:key|token|api[-_]?key|access_token|id_token|refresh_token|client_secret|code|password|secret)$/i;
+const REDACTED = '[redacted]';
+/** Lures whose 200 is gated on a credential we issued; a Bearer JWT there is checked against our ES256 key. */
+const JWT_UNLOCK_CATEGORIES: ReadonlySet<DecoyCategory> = new Set<DecoyCategory>(['ai_mcp', 'ai_llm_api', 'oidc_discovery']);
+
+/** Query string rebuilt from the parsed parameters with every credential-named value redacted. */
+function redactQuery(url: URL): string {
+  if (!url.search) return '';
+  const parts: string[] = [];
+  for (const [name, value] of url.searchParams) {
+    parts.push(`${encodeURIComponent(name)}=${SENSITIVE_PARAM_RE.test(name.trim()) ? REDACTED : encodeURIComponent(value)}`);
+  }
+  return `?${parts.join('&')}`;
+}
+
+/** Redacts credential-named fields of a form-encoded body; JSON and other bodies are returned unchanged. */
+function redactFormBody(body: string): string {
+  const head = body.trimStart();
+  if (!body.includes('=') || head.startsWith('{') || head.startsWith('[')) return body;
+  return body
+    .split('&')
+    .map((pair) => {
+      const eq = pair.indexOf('=');
+      if (eq <= 0) return pair;
+      let name = pair.slice(0, eq);
+      try {
+        name = decodeURIComponent(name.replace(/\+/g, ' '));
+      } catch {
+        // malformed percent-encoding: match the raw name
+      }
+      return SENSITIVE_PARAM_RE.test(name.trim()) ? `${pair.slice(0, eq)}=${REDACTED}` : pair;
+    })
+    .join('&');
+}
+
+/** Bearer token or API key a request presents to a protocol lure (bounded; never logged in full). */
+function presentedCredential(request: Request, url: URL): string | undefined {
+  const bearer = /^Bearer\s+(\S+)$/i.exec((request.headers.get('authorization') ?? '').slice(0, 4200).trim());
+  if (bearer) return bearer[1]!.slice(0, 4096);
+  for (const name of ['x-api-key', 'api-key', 'x-goog-api-key']) {
+    const val = request.headers.get(name)?.trim();
+    if (val) return val.slice(0, 4096);
+  }
+  return url.searchParams.get('key')?.slice(0, 4096) || undefined;
+}
+
+async function sha256Hex8(value: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', TEXT_ENCODER.encode(value)));
+  return Array.from(digest.subarray(0, 4), (b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 function isPlausibleCredentialValue(val: string): boolean {
   const trimmed = val.trim();
@@ -130,6 +231,7 @@ async function kvCanaryKey(value: string): Promise<string> {
 const VALID_CANARY_TYPES = new Set<CanaryType>([
   'aws_access_key', 'jwt_token', 'jwt_jti', 'api_secret', 'session_cookie', 'session_id',
   'git_token', 'npm_token', 'seed_password', 'recovery_code',
+  'openai_key', 'anthropic_key', 'google_ai_key', 'hf_token', 'llm_gateway_key', 'mcp_token',
 ]);
 
 function parseKvCanary(raw: string, expectedValue: string): CanaryArtifact | null {
@@ -396,6 +498,8 @@ export class TarpitEngine {
   private totalActiveStreams = 0;
   private epoch = 0;
   private lastEpochRefreshMs = 0;
+  /** True when this engine may claim the fixed ROOT_LURE_PATHS (see claimsRootLures). */
+  private readonly claimRootLures: boolean;
 
   constructor(
     config: TarpitConfig,
@@ -404,9 +508,15 @@ export class TarpitEngine {
       fetchFn?: typeof fetch;
       /** Optional shared KV (e.g. Cloudflare TARPIT_KV) for cross-isolate canary replay detection. */
       canaryStore?: KvNamespaceLike;
+      /**
+       * True when nothing sits behind the engine (Worker without UPSTREAM_ORIGIN, standalone Node server).
+       * Under ROOT_LURES=auto the fixed paths /v1/models, /v1/chat/completions and /mcp are claimed only then.
+       */
+      standalone?: boolean;
     },
   ) {
     this.config = config;
+    this.claimRootLures = claimsRootLures(config, options?.standalone === true);
     this.sessionAlerts = new SessionAndAlertManager({ fetchFn: options?.fetchFn });
     this.aiSynthesizer = new AiDecoySynthesizer({ fetchFn: options?.fetchFn });
     this.telemetry = new TelemetryStore(1000);
@@ -422,14 +532,19 @@ export class TarpitEngine {
    * using SHA-256 hashed keys (never sends plaintext user tokens to KV and supports full JWTs).
    */
   private async detectReplays(request: Request, url: URL, bodyText: string, nowMs: number): Promise<CanaryArtifact[]> {
-    const local = this.canaryRegistry.detectReplay(request, url, bodyText);
+    const registered = this.canaryRegistry.detectReplay(request, url, bodyText);
+    // Runs before the KV early-return and with an empty registry: needs neither KV nor a prior issue here
+    const stateless = this.detectStatelessCanaries(request, url, bodyText, nowMs, registered);
+    const local = stateless.length > 0 ? [...registered, ...stateless] : registered;
     const store = this.canaryStore;
     if (local.length > 0 || !store || (!hasAuthCredentials(request, url) && !bodyText)) return local;
 
     // Prioritise high-signal structured canary shapes (JWTs, provider tokens, passwords, recovery codes)
     // before generic hex strings so padding cannot evict real canaries past KV_MAX_LOOKUPS_PER_REQUEST
     const rawCandidates = extractReplayCandidates(request, url, bodyText).filter(
-      (t) => !t.startsWith('AKIA') && !this.isKvMissCached(t, nowMs),
+      // Stateless-shaped keys are never persisted (and ours were matched above): a foreign one, which is
+      // exactly what key-checker traffic sends to the LLM lure, must not cost a KV read
+      (t) => !t.startsWith('AKIA') && !isStatelessCanaryShape(t) && !this.isKvMissCached(t, nowMs),
     );
     const structured = rawCandidates.filter((t) => !/^[0-9a-f]{16,64}$/i.test(t));
     const hexLike = rawCandidates.filter((t) => /^[0-9a-f]{16,64}$/i.test(t));
@@ -459,6 +574,54 @@ export class TarpitEngine {
       hits.push(artifact);
     }
     return hits;
+  }
+
+  /**
+   * Stateless replay detection for seed-derived AI canaries (provider keys, gateway key, MCP token) of the
+   * current and previous rotation window. Any isolate sharing the seed recognises them, whatever its epoch.
+   * Gated on a cheap substring check so ordinary traffic never pays for the candidate regex scan.
+   */
+  private detectStatelessCanaries(
+    request: Request,
+    url: URL,
+    bodyText: string,
+    nowMs: number,
+    known: CanaryArtifact[],
+  ): CanaryArtifact[] {
+    let haystack = `${url.search}\n${bodyText}`;
+    for (const name of AUTH_HEADER_NAMES) {
+      const val = request.headers.get(name);
+      if (val) haystack += `\n${val.slice(0, 4096)}`;
+    }
+    if (!hasLlmKeyMarker(haystack)) return [];
+
+    const windowId = getWindowId(this.config, nowMs);
+    const maps = [statelessLlmCanaries(this.config.seed, windowId)];
+    if (this.config.rotationWindowHours > 0 && windowId > 0) maps.push(statelessLlmCanaries(this.config.seed, windowId - 1));
+    const hits: CanaryArtifact[] = [];
+    for (const token of extractReplayCandidates(request, url, bodyText)) {
+      if (known.some((c) => c.value === token)) continue;
+      const match = maps[0]!.get(token) ?? maps[1]?.get(token);
+      if (!match) continue;
+      const artifact: CanaryArtifact = {
+        type: match.type,
+        value: token,
+        issuedToIp: 'unknown',
+        issuedPath: `stateless:${match.label}`,
+        issuedAt: new Date(nowMs).toISOString(),
+      };
+      this.canaryRegistry.register(artifact);
+      hits.push(artifact);
+    }
+    return hits;
+  }
+
+  /** Catalog decoy / lure / labyrinth hop, then the fixed root lure paths when this engine may claim them. */
+  private resolveHit(url: URL, nowMs: number, epoch: number): { decoy: GeneratedDecoy; catalog: DecoyCatalog } | null {
+    const hit = matchDecoyUrl(this.config, url, nowMs, epoch);
+    if (hit || !this.claimRootLures) return hit;
+    const rootLure = matchRootLure(url.pathname);
+    return rootLure ? { decoy: rootLure, catalog: buildDecoyCatalog(this.config, nowMs, epoch) } : null;
   }
 
   private isKvMissCached(token: string, nowMs: number): boolean {
@@ -537,7 +700,9 @@ export class TarpitEngine {
     const seen = new Set<string>();
     const candidates: CanaryArtifact[] = [];
     for (const c of artifacts) {
-      if (c.type === 'aws_access_key' || seen.has(c.value) || this.kvPersistedKeys.has(c.value)) continue;
+      // Seed-derived AI canaries are detected statelessly by every isolate: persisting them would only burn KV writes
+      if (c.type === 'aws_access_key' || STATELESS_CANARY_TYPES.has(c.type)) continue;
+      if (seen.has(c.value) || this.kvPersistedKeys.has(c.value)) continue;
       seen.add(c.value);
       candidates.push(c);
       if (candidates.length >= KV_MAX_PUTS_PER_REQUEST) break;
@@ -587,7 +752,7 @@ export class TarpitEngine {
     ) {
       return true;
     }
-    return matchDecoyUrl(this.config, url, nowMs, this.epoch) !== null;
+    return this.resolveHit(url, nowMs, this.epoch) !== null;
   }
 
   async handle(
@@ -643,7 +808,31 @@ export class TarpitEngine {
 
     // 2. Match polymorphic root decoys (current window/epoch + graceful overlap) or labyrinth hops
     const activeEpoch = this.epoch;
-    const hit = matchDecoyUrl(this.config, url, nowMs, activeEpoch);
+    let hit = this.resolveHit(url, nowMs, activeEpoch);
+
+    // OIDC lure + verifiable login tokens: one deterministic ES256 key per (seed, window). If the runtime
+    // cannot derive it, logins keep their unsigned decoy tokens and the OIDC paths are simply not served,
+    // rather than publishing a JWKS that verifies nothing.
+    let signingKey: OidcSigningKey | null = null;
+    const oidcJwks: OidcPublicJwk[] = [];
+    if (
+      hit &&
+      this.config.enableAiLures !== false &&
+      (hit.decoy.category === 'oidc_discovery' || (hit.decoy.category === 'admin_portal' && upperMethod === 'POST'))
+    ) {
+      const windowId = hit.catalog.windowId;
+      signingKey = await getOidcSigningKey(this.config.seed, windowId);
+      if (signingKey) {
+        oidcJwks.push(signingKey.publicJwk);
+        if (hit.decoy.template === 'oidc-jwks' && this.config.rotationWindowHours > 0 && windowId > 0) {
+          const previous = await getOidcSigningKey(this.config.seed, windowId - 1);
+          if (previous) oidcJwks.push(previous.publicJwk);
+        }
+      } else if (hit.decoy.category === 'oidc_discovery') {
+        hit = null;
+      }
+    }
+
     if (!hit) {
       // Even on real (non-decoy) routes, detect if an attacker replays a previously issued decoy canary!
       const realRouteCanaries = await this.detectReplays(request, url, '', nowMs);
@@ -722,11 +911,11 @@ export class TarpitEngine {
 
     const ip = extractClientIp(request, this.config, options?.remoteAddress);
 
-    // Bounded body read (max 4 KB) only on confirmed decoy POST/PUT hits
+    // Bounded body read (4 KB, or 16 KB for the protocol lures) only on confirmed decoy POST/PUT hits
     let bodyText = '';
     let bodyTruncated = false;
     if (upperMethod === 'POST' || upperMethod === 'PUT') {
-      const bounded = await readBoundedBody(request, 4096);
+      const bounded = await readBoundedBody(request, LARGE_BODY_CATEGORIES.has(hit.decoy.category) ? LARGE_BODY_CAP : 4096);
       bodyText = bounded.text;
       bodyTruncated = bounded.truncated;
     }
@@ -750,6 +939,39 @@ export class TarpitEngine {
       }
     }
 
+    // Replay detection runs before payload generation so the protocol lures can tell one of our canaries
+    // from a foreign credential. The result is reused for scoring and severity below.
+    let replayedCanaries = await this.detectReplays(request, url, bodyText, nowMs);
+    const credential = presentedCredential(request, url);
+    // Only the presented credential itself can unlock a lure. A known jti elsewhere in the request, or
+    // inside a forged, alg:none or payload-tampered token, is still reported as a replay but unlocks nothing.
+    const unlockTypes: CanaryType[] = credential
+      ? replayedCanaries.filter((c) => c.value === credential && c.type !== 'jwt_jti').map((c) => c.type)
+      : [];
+    if (
+      credential &&
+      credential.startsWith('eyJ') &&
+      JWT_UNLOCK_CATEGORIES.has(hit.decoy.category) &&
+      !unlockTypes.includes('jwt_token')
+    ) {
+      // Not a token this isolate (or KV) knows byte for byte: accept it only if its ES256 signature verifies
+      // against our seed + window key for its kid. Stateless, so a login signed by another isolate works.
+      const currentWindow = getWindowId(this.config, nowMs);
+      const windows = this.config.rotationWindowHours > 0 && currentWindow > 0 ? [currentWindow, currentWindow - 1] : [currentWindow];
+      if (await verifyOidcJwt(this.config.seed, windows, credential)) {
+        const artifact: CanaryArtifact = {
+          type: 'jwt_token',
+          value: credential,
+          issuedToIp: 'unknown',
+          issuedPath: 'stateless:oidc-es256',
+          issuedAt: new Date(nowMs).toISOString(),
+        };
+        this.canaryRegistry.register(artifact);
+        replayedCanaries = [...replayedCanaries, artifact];
+        unlockTypes.push('jwt_token');
+      }
+    }
+
     const authGated =
       hit.decoy.category === 'labyrinth_hop' && isAuthGatedHop(this.config, url) && !hasAuthCredentials(request, url);
     const payload = authGated
@@ -765,6 +987,15 @@ export class TarpitEngine {
           requestHost,
           realTlsPem,
           realSshPem,
+          lure: {
+            origin: safeOrigin(url, request.headers.get('host')),
+            accept: request.headers.get('accept') ?? undefined,
+            mcpProtocolVersion: request.headers.get('mcp-protocol-version') ?? undefined,
+            credential,
+            unlockTypes,
+            oidcJwks,
+            oidcKid: signingKey?.kid,
+          },
         });
 
     // Optional nimble AI synthesis for 200 OK decoy payloads (cached + budget-capped, seamless fallback)
@@ -773,6 +1004,7 @@ export class TarpitEngine {
       payload.status === 200 &&
       upperMethod !== 'HEAD' &&
       !(hit.decoy.category === 'admin_portal' && upperMethod === 'POST') &&
+      !NO_AI_SYNTHESIS.has(hit.decoy.category) &&
       this.config.aiProvider !== 'none' &&
       this.config.aiApiKey
     ) {
@@ -807,13 +1039,29 @@ export class TarpitEngine {
       }
     }
 
+    // Replace the login token's placeholder signature with a real ES256 signature from the published key.
+    // Same length (86 chars), so nothing else in the body moves.
+    if (signingKey && hit.decoy.category === 'admin_portal' && upperMethod === 'POST' && payload.status === 200) {
+      try {
+        const token = (JSON.parse(payload.body) as { access_token?: unknown }).access_token;
+        // Only tokens minted for this key (header kid matches) are signed
+        const header = typeof token === 'string' ? (JSON.parse(atob(token.split('.')[0]!.replace(/-/g, '+').replace(/_/g, '/'))) as { kid?: unknown }) : null;
+        if (typeof token === 'string' && header?.kid === signingKey.kid) {
+          const cut = token.lastIndexOf('.');
+          const signature = await signEs256(signingKey, token.slice(0, cut));
+          if (signature) payload.body = payload.body.replace(token, `${token.slice(0, cut)}.${signature}`);
+        }
+      } catch {
+        // AI-synthesised or otherwise non-JSON body: keep the decoy token as generated
+      }
+    }
+
     const bytes = await maybeGzipBytes(payload.body, Boolean(payload.gzip));
     const transmittedBytes = upperMethod === 'HEAD' ? 0 : bytes.length;
     const estTokens = upperMethod === 'HEAD' ? 0 : Math.ceil(payload.body.length / 4);
     const nowIso = new Date(nowMs).toISOString();
 
     // High-leverage signals: canary replay, behavioral cadence/fan-out, and TLS JA4/ASN fingerprint
-    const replayedCanaries = await this.detectReplays(request, url, bodyText, nowMs);
     const cadence = this.cadenceTracker.recordAndAssess(ip, nowMs);
     const fingerprint = extractClientFingerprint(request, this.config.trustedProxy);
 
@@ -821,16 +1069,24 @@ export class TarpitEngine {
     const canaryIndicators = replayedCanaries.map((c) => `canary:replayed:${c.type}`);
     const indicators = [...new Set([...staticIndicators, ...canaryIndicators, ...cadence.behavioralIndicators])];
 
-    const isCredentialAttempt = hit.decoy.category === 'admin_portal' && upperMethod === 'POST' && bodyText.trim().length > 0;
+    const isCredentialAttempt =
+      (hit.decoy.category === 'admin_portal' && upperMethod === 'POST' && bodyText.trim().length > 0) ||
+      payload.agentAction === 'oidc_token_request';
+
+    // Foreign keys are never stored or logged in full: masked form plus 8 hex of the SHA-256 only
+    const agentProtocol = payload.agentProtocol ? { ...payload.agentProtocol } : undefined;
+    if (agentProtocol && credential && payload.agentAction === 'llm_foreign_key_probe') {
+      agentProtocol.foreignKeyHint = `${maskKey(credential)}:${await sha256Hex8(credential)}`;
+    }
 
     // Register any new prized canary assets emitted in this 200 OK payload for closed-loop replay detection
     let kvPersistPromise: Promise<unknown> | null = null;
     if (payload.status === 200 && upperMethod !== 'HEAD') {
-      const emitted = extractCanariesFromPayload(payload.body, payload.headers, {
-        ip,
-        path: url.pathname,
-        issuedAt: nowIso,
-      });
+      // Protocol lures list their canaries explicitly, so attacker-chosen strings reflected into a body
+      // (GraphQL aliases, JSON-RPC ids) can never be registered. Everything else is scanned as before.
+      const emitted: CanaryArtifact[] = payload.emittedCanaries
+        ? payload.emittedCanaries.map((c) => ({ ...c, issuedToIp: ip, issuedPath: url.pathname, issuedAt: nowIso }))
+        : extractCanariesFromPayload(payload.body, payload.headers, { ip, path: url.pathname, issuedAt: nowIso });
       for (const c of emitted) this.canaryRegistry.register(c);
       // Offer everything emitted: persistCanaries skips values this isolate already wrote to KV
       kvPersistPromise = this.persistCanaries(emitted, ip, nowMs);
@@ -894,12 +1150,14 @@ export class TarpitEngine {
         burstCount2s: cadence.burstCount2s,
         interRequestMs: cadence.interRequestMs,
         sessionHitCount: nextHitCount,
+        isAgentProtocol: payload.agentAction !== undefined || payload.agentProtocol?.kind === 'mcp',
       });
 
       const hasFingerprint = Object.keys(fingerprint).length > 0;
       const { session, severity, triggerReason } = this.sessionAlerts.recordHit({
         ip,
         nowIso,
+        agentAction: payload.agentAction,
         category: hit.decoy.category,
         artexIndicators: indicators,
         isCredentialAttempt,
@@ -914,7 +1172,10 @@ export class TarpitEngine {
 
       // Cooldown-gated post-attack epoch refresh: rotates paths & named content for future waves
       // while keeping activeEpoch alive in overlap so the currently trapped session stays hooked!
-      if (severity === 'critical' && this.config.epochRefreshCooldownMin > 0) {
+      // An agent action with no canary behind it (anonymous mutation, token-endpoint guess) must not rotate
+      // all catalog paths: one unauthenticated POST would otherwise churn the epoch for everyone.
+      const unauthenticatedAgentAction = payload.agentAction !== undefined && replayedCanaries.length === 0;
+      if (severity === 'critical' && this.config.epochRefreshCooldownMin > 0 && !unauthenticatedAgentAction) {
         const cooldownMs = this.config.epochRefreshCooldownMin * 60_000;
         if (this.lastEpochRefreshMs === 0 || nowMs - this.lastEpochRefreshMs >= cooldownMs) {
           this.epoch += 1;
@@ -927,7 +1188,7 @@ export class TarpitEngine {
         ip,
         method: upperMethod,
         path: url.pathname.slice(0, 512),
-        query: url.search.slice(0, 1024),
+        query: (REDACT_QUERY_CATEGORIES.has(hit.decoy.category) ? redactQuery(url) : url.search).slice(0, 1024),
         category: hit.decoy.category,
         statusCode: payload.status,
         userAgent: (request.headers.get('user-agent') ?? '').slice(0, 512),
@@ -948,7 +1209,11 @@ export class TarpitEngine {
         epoch: matchedEpoch,
         severity,
         triggerReason,
-        capturedSnippet: bodyText ? bodyText.slice(0, 256) : undefined,
+        // Redacted over the whole body before the cut, so a value straddling the 256th char cannot leak
+        capturedSnippet: bodyText
+          ? (REDACT_QUERY_CATEGORIES.has(hit.decoy.category) ? redactFormBody(bodyText) : bodyText).slice(0, 256)
+          : undefined,
+        ...(agentProtocol ? { agentProtocol } : {}),
         session,
       };
 
@@ -975,7 +1240,7 @@ export class TarpitEngine {
         (!isHead || headParity) &&
         (this.config.baseTtfbMs > 0 || this.config.dripDelayMs > 0)
       ) {
-        const limitBody = JSON.stringify({ error: 'too_many_requests', retry_after: 5 });
+        const limitBody = payload.rateLimitBody ?? JSON.stringify({ error: 'too_many_requests', retry_after: 5 });
         const limitHeaders = new Headers(this.config.mirrorHeaders);
         limitHeaders.set('Content-Type', 'application/json; charset=utf-8');
         limitHeaders.set('Retry-After', '5');
@@ -1005,8 +1270,10 @@ export class TarpitEngine {
       headers.set('Cache-Control', payload.cacheControl);
       headers.set('Content-Length', String(bytes.length));
 
-      if (upperMethod === 'HEAD') {
+      if (upperMethod === 'HEAD' || bytes.length === 0) {
+        // Body-less lure answers too (202 notification ack, 204, 302): null-body statuses reject a stream
         releaseSlot();
+        if (payload.status === 204) headers.delete('Content-Length');
         return {
           matched: true,
           event,
