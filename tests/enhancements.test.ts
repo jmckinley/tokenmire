@@ -2323,10 +2323,10 @@ describe('Stealth / KV-quota hardening', () => {
       const port = (server.address() as { port: number }).port;
       try {
         // 1. TRACE on a decoy path must return 405 cleanly (no unhandled rejection)
-        const traceRes = await new Promise<{ status: number; serverHdr: string | undefined }>((resolve, reject) => {
+        const traceRes = await new Promise<{ status: number; serverHdr: string }>((resolve, reject) => {
           const r = http.request({ host: '127.0.0.1', port, path: '/robots.txt', method: 'TRACE' }, (res) => {
             res.resume();
-            res.on('end', () => resolve({ status: res.statusCode ?? 0, serverHdr: res.headers.server }));
+            res.on('end', () => resolve({ status: res.statusCode ?? 0, serverHdr: String(res.headers.server ?? '') }));
           });
           r.on('error', reject);
           r.end();
