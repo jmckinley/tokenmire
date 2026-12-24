@@ -16,6 +16,8 @@ export interface LureRequestInfo {
   mcpProtocolVersion?: string;
   /** Raw Bearer token / API key the request presented, if any. Never logged or echoed in full. */
   credential?: string;
+  /** Whether the request carried an HTTP Basic Authorization header (e.g. OIDC client_secret_basic). */
+  hasBasicAuth?: boolean;
   /** Types of the issued canaries that the presented credential matched (empty = foreign or none). */
   unlockTypes?: CanaryType[];
   /** Public JWKS entries (current window, then previous window). */

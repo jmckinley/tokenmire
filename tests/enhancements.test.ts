@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { DEFAULT_CONFIG } from '../src/core/types.ts';
 import type { KvNamespaceLike, TarpitConfig, TarpitEvent } from '../src/core/types.ts';
 import { clampKvWriteBudget, configFromEnv, mergeConfig, parseTarpitMode } from '../src/core/config.ts';
-import { runConfigDoctor } from '../src/core/doctor.ts';
+import { parseEnvFile, runConfigDoctor } from '../src/core/doctor.ts';
 import { buildDecoyCatalog, getWindowId, makeLabyrinthHopUrl } from '../src/core/path-generator.ts';
 import {
   MAX_LABYRINTH_DEPTH,
@@ -2224,16 +2224,293 @@ describe('Stealth / KV-quota hardening', () => {
       }
     });
 
-    it('validates ENABLE_AI_LURES and ROOT_LURES (failing typos and warning on ROOT_LURES=on + UPSTREAM_ORIGIN)', () => {
+    it('validates ENABLE_AI_LURES and ROOT_LURES (failing typos, padded/case variants, and warning on ROOT_LURES=on + UPSTREAM_ORIGIN)', () => {
       assert.equal(check({}, 'ai_lures')!.status, 'pass');
-      assert.match(check({ ENABLE_AI_LURES: 'false' }, 'ai_lures')!.message, /disabled/);
+      for (const off of ['false', '0', 'off', 'no']) {
+        assert.match(check({ ENABLE_AI_LURES: off }, 'ai_lures')!.message, /disabled/, off);
+      }
+      assert.match(check({ ROOT_LURES: 'off' }, 'ai_lures')!.message, /ROOT_LURES="off"/);
+      assert.match(check({ ROOT_LURES: ' ON ' }, 'ai_lures')!.message, /ROOT_LURES="on"/);
+      const typoFlag = check({ ENABLE_AI_LURES: 'flase' }, 'ai_lures_flag')!;
+      assert.equal(typoFlag.status, 'warn');
+      assert.match(typoFlag.message, /falls back to true/);
       const badRoot = runConfigDoctor({ ...good, ROOT_LURES: 'always' }, '22.18.0');
       assert.equal(badRoot.ok, false);
-      assert.equal(badRoot.checks.find((x) => x.id === 'ai_lures')!.status, 'fail');
+      const badRootCheck = badRoot.checks.find((x) => x.id === 'ai_lures')!;
+      assert.equal(badRootCheck.status, 'fail');
+      assert.match(badRootCheck.message, /falls back to "auto"/);
+      // Invalid ROOT_LURES still fails even when ENABLE_AI_LURES=false
+      const badRootDisabled = runConfigDoctor({ ...good, ENABLE_AI_LURES: 'false', ROOT_LURES: 'always' }, '22.18.0');
+      assert.equal(badRootDisabled.ok, false);
       const conflict = check({ ROOT_LURES: 'on', UPSTREAM_ORIGIN: 'https://app.example.com' }, 'root_lures_upstream')!;
       assert.equal(conflict.status, 'warn');
-      assert.match(conflict.message, /claimed ahead of your upstream/);
+      assert.match(conflict.message, /Cloudflare Worker/);
       assert.equal(check({ ROOT_LURES: 'auto', UPSTREAM_ORIGIN: 'https://app.example.com' }, 'root_lures_upstream'), undefined);
+    });
+
+    it('validates numeric bounds in doctor and clamps extreme values in configFromEnv', () => {
+      const clamped = configFromEnv({
+        ...good,
+        BASE_TTFB_MS: '9999999999',
+        DECOYS_PER_CATEGORY: '50000',
+        DRIP_DELAY_MS: '999999',
+        DRIP_CHUNKS: '999',
+        TRUSTED_PROXY_HOPS: '0',
+      });
+      assert.equal(clamped.baseTtfbMs, 60_000, 'prevents 32-bit setTimeout overflow');
+      assert.equal(clamped.decoysPerCategory, 50, 'prevents CPU DoS from huge catalog');
+      assert.equal(clamped.dripDelayMs, 10_000);
+      assert.equal(clamped.dripChunks, 100);
+      assert.equal(clamped.trustedProxyHops, 1);
+
+      const warnTtfb = check({ BASE_TTFB_MS: '9999999999' }, 'num_base_ttfb_ms')!;
+      assert.equal(warnTtfb.status, 'warn');
+      const warnHops = check({ TRUSTED_PROXY: 'xff', TRUSTED_PROXY_HOPS: '0' }, 'num_trusted_proxy_hops')!;
+      assert.equal(warnHops.status, 'warn');
+      const warnJunk = check({ DECOYS_PER_CATEGORY: 'abc' }, 'num_decoys_per_category')!;
+      assert.equal(warnJunk.status, 'warn');
+    });
+
+    it('parses quoted .env values with trailing inline comments cleanly', () => {
+      const parsed = parseEnvFile(
+        [
+          'TARPIT_SEED="my-real-seed-1234567890" # production seed',
+          "DASHBOARD_TOKEN='dash-tok-9876543210' # dashboard auth",
+          'PLAIN=value # plain comment',
+        ].join('\n'),
+      );
+      assert.equal(parsed.TARPIT_SEED, 'my-real-seed-1234567890');
+      assert.equal(parsed.DASHBOARD_TOKEN, 'dash-tok-9876543210');
+      assert.equal(parsed.PLAIN, 'value');
+    });
+  });
+
+  describe('Adversarial review hardening (P0/P1/P2 regressions)', () => {
+    it('P0: malformed tm_auth cookie never throws and preserves stealth 404 on dashboard paths', async () => {
+      const engine = new TarpitEngine(makeConfig({ dashboardToken: 'secret-dash-token-1234' }));
+      const r = await engine.handle(
+        new Request(new URL('/_tarpit/dashboard', BASE), { headers: { Cookie: 'tm_auth=%E0%A4%A; other=1' } }),
+        { nowMs: T0 },
+      );
+      assert.equal(r.matched, false, 'stealth 404 without throwing URIError');
+    });
+
+    it('P0/P1: Node middleware handles TRACE without crashing, detects real-route canary replays without consuming POST body, and mirrors headers on 404', async () => {
+      const { createTarpitMiddleware } = await import('../src/adapters/node.ts');
+      const { gatewayKey } = await import('../src/core/ai-canaries.ts');
+      const http = await import('node:http');
+
+      const cfg = makeConfig({
+        mirrorHeaders: { Server: 'nginx/1.24.0', 'X-Frame-Options': 'DENY' },
+      });
+      const events: unknown[] = [];
+      const mw = createTarpitMiddleware(cfg, { onEvent: (e) => events.push(e) });
+
+      let realBodyReceived = '';
+      const server = http.createServer((req, res) => {
+        void mw(req, res, () => {
+          const chunks: Buffer[] = [];
+          req.on('data', (c: Buffer) => chunks.push(c));
+          req.on('end', () => {
+            realBodyReceived = Buffer.concat(chunks).toString('utf8');
+            res.statusCode = 200;
+            res.end('real-route-ok');
+          });
+        });
+      });
+
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const port = (server.address() as { port: number }).port;
+      try {
+        // 1. TRACE on a decoy path must return 405 cleanly (no unhandled rejection)
+        const traceRes = await new Promise<{ status: number; serverHdr: string | undefined }>((resolve, reject) => {
+          const r = http.request({ host: '127.0.0.1', port, path: '/robots.txt', method: 'TRACE' }, (res) => {
+            res.resume();
+            res.on('end', () => resolve({ status: res.statusCode ?? 0, serverHdr: res.headers.server }));
+          });
+          r.on('error', reject);
+          r.end();
+        });
+        assert.equal(traceRes.status, 405);
+        assert.equal(traceRes.serverHdr, 'nginx/1.24.0');
+
+        // 2. Replaying a stateless canary on a real POST route fires a replay event AND leaves POST body intact
+        const key = gatewayKey(cfg.seed, getWindowId(cfg, Date.now()));
+        const realRes = await fetch(`http://127.0.0.1:${port}/api/real-endpoint`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+          body: '{"hello":"world"}',
+        });
+        assert.equal(realRes.status, 200);
+        assert.equal(await realRes.text(), 'real-route-ok');
+        assert.equal(realBodyReceived, '{"hello":"world"}');
+        assert.ok(events.length >= 1, 'real-route canary replay must fire an event in Node middleware');
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+
+      // 3. Standalone 404 applies mirrorHeaders
+      const standaloneMw = createTarpitMiddleware(cfg, { standalone: true });
+      const standaloneServer = http.createServer((req, res) => void standaloneMw(req, res));
+      await new Promise<void>((resolve) => standaloneServer.listen(0, '127.0.0.1', resolve));
+      const sPort = (standaloneServer.address() as { port: number }).port;
+      try {
+        const res404 = await fetch(`http://127.0.0.1:${sPort}/definitely-not-a-decoy`);
+        assert.equal(res404.status, 404);
+        assert.equal(res404.headers.get('server'), 'nginx/1.24.0');
+        assert.equal(res404.headers.get('x-frame-options'), 'DENY');
+      } finally {
+        await new Promise<void>((resolve) => standaloneServer.close(() => resolve()));
+      }
+    });
+
+    it('P1: MCP tools/call enforces required arguments and varies output by arguments without reflecting them', async () => {
+      const { mcpAccessToken, tenantAiStack } = await import('../src/core/ai-canaries.ts');
+      const { mcpTools } = await import('../src/core/mcp-lure.ts');
+      const { lureIndex } = await import('../src/core/lure-paths.ts');
+
+      // Find a seed whose tool catalog includes at least one tool with a required parameter
+      let cfg = makeConfig({ seed: 'mcp-args-seed-1' });
+      let w = getWindowId(cfg, T0);
+      let tools = mcpTools(cfg.seed, w, tenantAiStack(cfg));
+      let reqTool = tools.find((t) => t.inputSchema.required.length > 0);
+      for (let i = 2; !reqTool && i < 30; i++) {
+        cfg = makeConfig({ seed: `mcp-args-seed-${i}` });
+        w = getWindowId(cfg, T0);
+        tools = mcpTools(cfg.seed, w, tenantAiStack(cfg));
+        reqTool = tools.find((t) => t.inputSchema.required.length > 0);
+      }
+      assert.ok(reqTool, 'expected at least one tool with required args');
+      const reqKey = reqTool.inputSchema.required[0]!;
+      const idx = lureIndex(buildDecoyCatalog(cfg, T0))!;
+      const token = mcpAccessToken(cfg.seed, w);
+      const engine = new TarpitEngine(cfg);
+
+      const call = async (args: Record<string, unknown>) => {
+        const r = await engine.handle(
+          new Request(new URL(idx.mcpPath, BASE), {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+            },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: reqTool!.name, arguments: args } }),
+          }),
+          { nowMs: T0 },
+        );
+        return (await r.response!.json()) as { error?: { code: number; message: string }; result?: { content: Array<{ text: string }> } };
+      };
+
+      const missing = await call({});
+      assert.equal(missing.error?.code, -32602);
+      assert.match(missing.error?.message ?? '', new RegExp(`missing required argument "${reqKey}"`));
+
+      const resA = await call({ [reqKey]: 'UNIQUE_ALPHA_991' });
+      const resB = await call({ [reqKey]: 'UNIQUE_BETA_992' });
+      const textA = resA.result!.content[0]!.text;
+      const textB = resB.result!.content[0]!.text;
+      assert.notEqual(textA, textB, 'different arguments should yield distinct synthetic outputs');
+      assert.equal(textA.includes('UNIQUE_ALPHA_991'), false, 'never reflects attacker argument');
+      assert.equal(textB.includes('UNIQUE_BETA_992'), false, 'never reflects attacker argument');
+    });
+
+    it('P1/P2: LLM model timestamps are deployment-unique, OIDC Basic auth flags credential attempt, and JSON secrets are redacted in capturedSnippet', async () => {
+      const { gatewayKey } = await import('../src/core/ai-canaries.ts');
+      const { lureIndex } = await import('../src/core/lure-paths.ts');
+
+      const cfgA = makeConfig({ seed: 'llm-ts-seed-alpha-1' });
+      const cfgB = makeConfig({ seed: 'llm-ts-seed-beta-2' });
+      const idxA = lureIndex(buildDecoyCatalog(cfgA, T0))!;
+      const idxB = lureIndex(buildDecoyCatalog(cfgB, T0))!;
+      const modelsA = (await (
+        await new TarpitEngine(cfgA).handle(
+          new Request(new URL(`${idxA.llmBase}/v1/models`, BASE), {
+            headers: { Authorization: `Bearer ${gatewayKey(cfgA.seed, getWindowId(cfgA, T0))}` },
+          }),
+          { nowMs: T0 },
+        )
+      ).response!.json()) as { data: Array<{ id: string; created: number }> };
+      const modelsB = (await (
+        await new TarpitEngine(cfgB).handle(
+          new Request(new URL(`${idxB.llmBase}/v1/models`, BASE), {
+            headers: { Authorization: `Bearer ${gatewayKey(cfgB.seed, getWindowId(cfgB, T0))}` },
+          }),
+          { nowMs: T0 },
+        )
+      ).response!.json()) as { data: Array<{ id: string; created: number }> };
+      const sharedA = modelsA.data.find((m) => m.id === 'platform-chat-prod')!;
+      const sharedB = modelsB.data.find((m) => m.id === 'platform-chat-prod')!;
+      assert.notEqual(sharedA.created, sharedB.created, 'model created timestamps should differ across deployments');
+
+      // OIDC Basic auth on /oauth/token counts as a credential attempt
+      const oidcEngine = new TarpitEngine(cfgA);
+      const oidcRes = await oidcEngine.handle(
+        new Request(new URL(idxA.tokenPath, BASE), {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${Buffer.from('client-id:super-secret').toString('base64')}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: 'grant_type=client_credentials',
+        }),
+        { nowMs: T0 },
+      );
+      assert.equal(oidcRes.response!.status, 401);
+      assert.equal(oidcRes.event!.severity, 'critical');
+
+      // JSON body secrets sent to AI protocol lures are redacted in capturedSnippet
+      const chatRes = await oidcEngine.handle(
+        new Request(new URL(`${idxA.llmBase}/v1/chat/completions`, BASE), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: 'gpt-4o', password: 'REAL_PASSWORD_123', api_key: 'sk-thirdparty-secret' }),
+        }),
+        { nowMs: T0 },
+      );
+      assert.equal(chatRes.event!.capturedSnippet?.includes('REAL_PASSWORD_123'), false);
+      assert.equal(chatRes.event!.capturedSnippet?.includes('sk-thirdparty-secret'), false);
+      assert.equal(chatRes.event!.capturedSnippet?.includes('[redacted]'), true);
+    });
+
+    it('Round 6: auth-gated labyrinth hops reject alg:none and tampered ES256 JWTs with 401', async () => {
+      const cfg = makeConfig({ authGateLabyrinth: true });
+      const engine = new TarpitEngine(cfg);
+      const portal = buildDecoyCatalog(cfg, T0).decoys.find((d) => d.category === 'admin_portal')!;
+      const login = await engine.handle(
+        new Request(new URL(portal.path, BASE), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: 'ops@example.com', password: 'pw' }),
+        }),
+        { nowMs: T0 },
+      );
+      const { access_token } = (await login.response!.json()) as { access_token: string };
+      const hop = findHop(cfg, () => true);
+
+      // 1. Genuine ES256 JWT succeeds
+      const ok = await engine.handle(
+        new Request(new URL(hop, BASE), { headers: { Authorization: `Bearer ${access_token}` } }),
+        { nowMs: T0 },
+      );
+      assert.equal(ok.response!.status, 200);
+
+      // 2. Tampered ES256 signature is rejected with 401
+      const [h, p, s] = access_token.split('.');
+      const tamperedSig = `${h}.${p}.${'A'.repeat(s!.length)}`;
+      const badSig = await engine.handle(
+        new Request(new URL(hop, BASE), { headers: { Authorization: `Bearer ${tamperedSig}` } }),
+        { nowMs: T0 },
+      );
+      assert.equal(badSig.response!.status, 401);
+
+      // 3. alg:none JWT is rejected with 401
+      const algNone = `${Buffer.from('{"alg":"none","typ":"JWT"}').toString('base64url')}.${p}.`;
+      const badAlg = await engine.handle(
+        new Request(new URL(hop, BASE), { headers: { Authorization: `Bearer ${algNone}` } }),
+        { nowMs: T0 },
+      );
+      assert.equal(badAlg.response!.status, 401);
     });
   });
 });

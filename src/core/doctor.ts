@@ -42,11 +42,15 @@ export function parseEnvFile(content: string): Record<string, string> {
     if (eq <= 0) continue;
     const key = line.slice(0, eq).trim();
     let val = line.slice(eq + 1).trim();
-    if (
-      (val.startsWith('"') && val.endsWith('"') && val.length >= 2) ||
-      (val.startsWith("'") && val.endsWith("'") && val.length >= 2)
-    ) {
-      val = val.slice(1, -1);
+    if (val.startsWith('"') || val.startsWith("'")) {
+      const quote = val[0]!;
+      const closeIdx = val.indexOf(quote, 1);
+      if (closeIdx > 0) {
+        const trailing = val.slice(closeIdx + 1).trim();
+        if (trailing === '' || trailing.startsWith('#')) {
+          val = val.slice(1, closeIdx);
+        }
+      }
     } else {
       // Strip unquoted inline comments (preceded by whitespace)
       const commentIdx = val.search(/\s+#/);
@@ -355,16 +359,33 @@ export function runConfigDoctor(
 
   // 11. AI Honeypot v2 lures (ENABLE_AI_LURES & ROOT_LURES)
   const aiLuresRaw = env.ENABLE_AI_LURES?.trim().toLowerCase() ?? '';
+  const validBoolValues = new Set(['', 'true', '1', 'on', 'yes', 'false', '0', 'off', 'no']);
   const aiLuresEnabled = aiLuresRaw === '' || !['false', '0', 'off', 'no'].includes(aiLuresRaw);
   const rootLuresRaw = env.ROOT_LURES?.trim().toLowerCase() || 'auto';
   const upstreamSet = Boolean(env.UPSTREAM_ORIGIN?.trim());
-  if (!aiLuresEnabled) {
+  if (!validBoolValues.has(aiLuresRaw)) {
+    checks.push({
+      id: 'ai_lures_flag',
+      status: 'warn',
+      message: `Unrecognized ENABLE_AI_LURES="${env.ENABLE_AI_LURES?.trim()}" (runtime falls back to true).`,
+      fix: 'Set ENABLE_AI_LURES to "true" or "false".',
+    });
+  }
+  const rootLuresValid = rootLuresRaw === 'auto' || rootLuresRaw === 'on' || rootLuresRaw === 'off';
+  if (!rootLuresValid) {
+    checks.push({
+      id: 'ai_lures',
+      status: 'fail',
+      message: `Invalid ROOT_LURES="${rootLuresRaw}" (runtime falls back to "auto").`,
+      fix: 'Set ROOT_LURES to "auto", "on", or "off".',
+    });
+  } else if (!aiLuresEnabled) {
     checks.push({
       id: 'ai_lures',
       status: 'pass',
       message: 'ENABLE_AI_LURES=false (MCP, LLMJacking, AI config, and OIDC lures disabled).',
     });
-  } else if (rootLuresRaw === 'auto' || rootLuresRaw === 'on' || rootLuresRaw === 'off') {
+  } else {
     checks.push({
       id: 'ai_lures',
       status: 'pass',
@@ -374,17 +395,35 @@ export function runConfigDoctor(
       checks.push({
         id: 'root_lures_upstream',
         status: 'warn',
-        message: 'ROOT_LURES="on" with UPSTREAM_ORIGIN set — /mcp, /v1/models, and /v1/chat/completions will be claimed ahead of your upstream.',
-        fix: 'Use ROOT_LURES="auto" (default) unless your upstream does not serve /mcp or /v1/*.',
+        message: 'ROOT_LURES="on" with UPSTREAM_ORIGIN set (Cloudflare Worker) — /mcp, /v1/models, and /v1/chat/completions will be claimed ahead of your upstream.',
+        fix: 'Use ROOT_LURES="auto" (default) unless your Worker upstream does not serve /mcp or /v1/*.',
       });
     }
-  } else {
-    checks.push({
-      id: 'ai_lures',
-      status: 'fail',
-      message: `Invalid ROOT_LURES="${rootLuresRaw}".`,
-      fix: 'Set ROOT_LURES to "auto", "on", or "off".',
-    });
+  }
+
+  // 12. Numeric tuning bounds (catch typos, overflows, and TRUSTED_PROXY_HOPS=0)
+  const numericBounds: Array<[string, number, number]> = [
+    ['BASE_TTFB_MS', 0, 60_000],
+    ['DRIP_DELAY_MS', 0, 10_000],
+    ['DRIP_CHUNKS', 1, 100],
+    ['DECOYS_PER_CATEGORY', 1, 50],
+    ['MAX_CONCURRENT_PER_IP', 1, 1000],
+    ['MAX_GLOBAL_CONCURRENT_STREAMS', 1, 10_000],
+    ['THROTTLE_AFTER_HITS', 1, 100],
+    ['TRUSTED_PROXY_HOPS', 1, 10],
+  ];
+  for (const [name, min, max] of numericBounds) {
+    const raw = env[name]?.trim() ?? '';
+    if (!raw) continue;
+    const val = Number(raw);
+    if (!Number.isFinite(val) || !Number.isInteger(val) || val < min || val > max) {
+      checks.push({
+        id: `num_${name.toLowerCase()}`,
+        status: 'warn',
+        message: `${name}="${raw}" is outside ${min}..${max} (runtime clamps or falls back to default).`,
+        fix: `Set ${name} to a whole number between ${min} and ${max}.`,
+      });
+    }
   }
 
   const passCount = checks.filter((c) => c.status === 'pass').length;

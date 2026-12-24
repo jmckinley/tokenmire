@@ -91,10 +91,28 @@ function rpcError(status: number, id: string | number | null, code: number, mess
   return jsonLure(status, { jsonrpc: '2.0', id, error: { code, message } }, extra);
 }
 
-function callTool(ctx: LureContext, tool: McpTool): { value: unknown; canaries: Array<{ type: CanaryType; value: string }> } {
+function argsDigest(args: Record<string, unknown> | undefined): string {
+  if (!args) return '';
+  const keys = Object.keys(args).sort().slice(0, 12);
+  if (keys.length === 0) return '';
+  const parts: string[] = [];
+  for (const k of keys) {
+    const v = args[k];
+    const s = typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v).slice(0, 64) : typeof v;
+    parts.push(`${k.slice(0, 32)}=${s}`);
+  }
+  return parts.join('&');
+}
+
+function callTool(
+  ctx: LureContext,
+  tool: McpTool,
+  args?: Record<string, unknown>,
+): { value: unknown; canaries: Array<{ type: CanaryType; value: string }> } {
   const { config, windowId, stack } = ctx;
-  const rng = createRng(`mcp-call:v1:${config.seed}:w${windowId}:${tool.name}`);
-  const nextUrl = makeLabyrinthHopUrl(config, `mcp:w${windowId}:${tool.name}`, 2);
+  const argKey = argsDigest(args);
+  const rng = createRng(`mcp-call:v1:${config.seed}:w${windowId}:${tool.name}:${argKey}`);
+  const nextUrl = makeLabyrinthHopUrl(config, `mcp:w${windowId}:${tool.name}:${argKey}`, 2);
   const stamp = new Date(ctx.windowStartMs - randInt(rng, 1, 20) * 86_400_000).toISOString();
 
   if (tool.kind === 'secret') {
@@ -262,8 +280,15 @@ export function generateMcpPayload(ctx: LureContext): DecoyPayload {
       if (args !== undefined && (args === null || typeof args !== 'object' || Array.isArray(args))) {
         return rpcError(200, id, -32602, 'Invalid params: arguments must be an object', base);
       }
-      // Argument values are never read into the result: output depends on seed, window and tool name only
-      const { value, canaries } = callTool(ctx, tool);
+      const argsObj = (args as Record<string, unknown> | undefined) ?? {};
+      for (const reqKey of tool.inputSchema.required) {
+        const val = argsObj[reqKey];
+        if (val === undefined || val === null || val === '') {
+          return rpcError(200, id, -32602, `Invalid params: missing required argument "${reqKey}"`, base);
+        }
+      }
+      // Argument values are never reflected in the result, but seed the synthetic response so different inputs yield distinct outputs
+      const { value, canaries } = callTool(ctx, tool, argsObj);
       return jsonLure(
         200,
         { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }], isError: false } },

@@ -173,6 +173,12 @@ export default {
       );
     }
 
-    return new Response('Not Found', { status: 404 });
+    const notFoundHeaders = new Headers({ 'content-type': 'text/plain; charset=utf-8' });
+    if (config.mirrorHeaders) {
+      for (const [k, v] of Object.entries(config.mirrorHeaders)) {
+        notFoundHeaders.set(k, v);
+      }
+    }
+    return new Response('Not Found', { status: 404, headers: notFoundHeaders });
   },
 };

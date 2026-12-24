@@ -67,7 +67,7 @@ export function generateOidcPayload(ctx: LureContext): DecoyPayload {
     case 'oidc-token': {
       if (method !== 'POST') return methodNotAllowed('POST');
       const form = new URLSearchParams(ctx.bodyText);
-      const attempted = TOKEN_CREDENTIAL_FIELDS.some((f) => (form.get(f) ?? '').length > 0);
+      const attempted = Boolean(ctx.hasBasicAuth) || TOKEN_CREDENTIAL_FIELDS.some((f) => (form.get(f) ?? '').length > 0);
       return jsonLure(
         401,
         { error: 'invalid_client', error_description: 'Client authentication failed.' },

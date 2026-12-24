@@ -120,7 +120,7 @@
       </div>
       <div class="pills">
         <span class="pill green">MIT Licensed • $0 Forever</span>
-        <span class="pill green">271/271 Tests (97.6% Cov) • 5 Red-Team Rounds</span>
+        <span class="pill green">279/279 Tests (97.5% Cov) • 6 Red-Team Rounds</span>
         <span class="pill">MCP • LLMJacking • Silent Canary Mode</span>
         <span class="pill">STIX 2.1 • OCSF • CEF • ECS • TARPIT_KV</span>
       </div>
@@ -143,7 +143,7 @@
       <div class="grid-3">
         <div class="card">
           <h3>MCP Server &amp; LLMJacking Lures</h3>
-          <p>Stateless JSON-RPC 2.0 MCP server (8 bait tools dripping canary keys + labyrinth cursors) and OpenAI-compatible <code>/v1/models</code> + <code>/v1/chat/completions</code> (<code>429 insufficient_quota</code>) with safe <code>ROOT_LURES=auto</code>.</p>
+          <p>Stateless JSON-RPC 2.0 MCP server (5-8 rotating bait tools dripping canary keys + labyrinth cursors) and OpenAI-compatible <code>/v1/models</code> + <code>/v1/chat/completions</code> (<code>429 insufficient_quota</code> on canary keys, <code>401</code> on foreign/missing) with safe <code>ROOT_LURES=auto</code>.</p>
         </div>
         <div class="card">
           <h3>Cryptographically Valid Canaries</h3>

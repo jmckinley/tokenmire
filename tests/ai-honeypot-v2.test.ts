@@ -977,7 +977,8 @@ describe('v2 MCP lure: stateless Streamable HTTP with Bearer auth', () => {
     const list = (await post({ jsonrpc: '2.0', id: 2, method: 'tools/list' })).json.result.tools as Json[];
     let gateway: Json | undefined;
     for (const t of list) {
-      const out = JSON.parse((await post({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: t.name, arguments: {} } })).json.result.content[0].text) as Json;
+      const reqArgs = Object.fromEntries(((t.inputSchema as { required?: string[] }).required ?? []).map((k) => [k, 'prod']));
+      const out = JSON.parse((await post({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: t.name, arguments: reqArgs } })).json.result.content[0].text) as Json;
       if (out.gateway) gateway = out.gateway as Json;
     }
     assert.ok(gateway, 'a config tool points at the LLM gateway');

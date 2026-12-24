@@ -28,7 +28,7 @@ npm run doctor
 npm run dev
 ```
 
-Open the printed dashboard URL (`http://localhost:8787/_tarpit/dashboard?token=...`), then run `node scripts/demo-attack.ts http://localhost:8787` in another terminal to watch a simulated agent get trapped.
+Open `http://localhost:8787/_tarpit/dashboard` (using your `DASHBOARD_TOKEN` from `.env`), then run `node scripts/demo-attack.ts http://localhost:8787` in another terminal to watch a simulated agent get trapped.
 
 ---
 
@@ -50,7 +50,7 @@ Open the printed dashboard URL (`http://localhost:8787/_tarpit/dashboard?token=.
    * Formats **Slack Block Kit**, **Discord Embeds**, **PagerDuty Events v2**, and generic JSON (`medium` -> `high` -> `critical`, bypassing cooldowns on escalation).
    * Pull and push feeds: **CEF**, **ECS**, **OCSF v1.3** (AWS Security Lake), **STIX 2.1**, **NDJSON**, **Canary Watchlists** (CloudTrail KQL/Splunk queries), and **WAF IP Blocklists (IOC)**.
 6. **AI Agent Lures (v2, on by default)**
-   * **MCP server** (stateless Streamable HTTP, Bearer-gated, protocol revisions up to `2025-11-25`), **OpenAI-compatible gateway** (`/v1/models` lists models; `/v1/chat/completions` always answers `429 insufficient_quota` as plain JSON, no inference and no SSE), **AI config decoys** (`.mcp.json`, gateway YAML, `.env.ai`), and **OIDC discovery + JWKS** under a per-deployment issuer path. Decoy admin logins return ES256 tokens that verify against that JWKS.
+   * **MCP server** (stateless Streamable HTTP, Bearer-gated, protocol revisions up to `2025-11-25`, 5-8 rotating bait tools), **OpenAI-compatible gateway** (`/v1/models` lists models; `/v1/chat/completions` answers `429 insufficient_quota` as plain JSON on canary keys and `401` on foreign/missing keys, no inference and no SSE), **AI config decoys** (`.mcp.json`, gateway YAML, `.env.ai`), and **OIDC discovery + JWKS** under a per-deployment issuer path. Decoy admin logins return ES256 tokens that verify against that JWKS.
    * The **GraphQL decoy** parses real queries (regex-free parser with hard budgets): it returns exactly the selected fields, paginated synthetic rows with canary keys, and introspection only when asked.
    * Fake OpenAI / Anthropic / Google AI / Hugging Face keys and the gateway key are derived from `TARPIT_SEED` + rotation window, so any isolate detects a replay with **zero KV writes**. Using one is `CRITICAL`; presenting an unknown key to the LLM lure is `HIGH` and only a masked hint is logged. Lure paths and keys do not change on an epoch refresh.
    * Everything is passive: no instructions to clients, no outbound calls, no third-party URLs.
@@ -84,8 +84,8 @@ See **[docs/SETUP.md](./docs/SETUP.md)** for copy-paste guides covering:
 npm run init                                     # Interactive setup wizard -> writes 0600 .env
 npm run doctor                                   # Preflight config validator (pass/warn/fail)
 npm run dev                                      # Start local server (auto-loads .env)
-npm run verify                                   # Full verification harness (271 tests, >=90% V8 coverage, CLI init/doctor)
-npm run test:coverage                            # Run 271 tests with V8 coverage thresholds
+npm run verify                                   # Full verification harness (279 tests, >=90% V8 coverage, CLI init/doctor)
+npm run test:coverage                            # Run 279 tests with V8 coverage thresholds
 node src/cli.ts paths --seed <seed> --org acme   # Preview polymorphic decoy catalog
 node src/cli.ts test-alert --format slack        # Preview or send a test alert (--webhook <url> --send)
 node scripts/demo-attack.ts http://localhost:8787 # Simulate an automated agent loop

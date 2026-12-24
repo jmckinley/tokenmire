@@ -41,12 +41,9 @@ async function readLimitedNodeBody(req: http.IncomingMessage, maxBytes: number):
   return chunks.length > 0 ? Buffer.concat(chunks) : Buffer.alloc(0);
 }
 
-async function nodeReqToWebRequest(
-  req: http.IncomingMessage,
-  url: URL,
-  signal: AbortSignal,
-): Promise<Request> {
-  const method = (req.method ?? 'GET').toUpperCase();
+const FORBIDDEN_FETCH_METHODS = new Set(['TRACE', 'TRACK', 'CONNECT']);
+
+function nodeHeadersToWebHeaders(req: http.IncomingMessage): Headers {
   const headers = new Headers();
   for (const [k, v] of Object.entries(req.headers)) {
     if (Array.isArray(v)) {
@@ -55,6 +52,34 @@ async function nodeReqToWebRequest(
       headers.set(k, v);
     }
   }
+  return headers;
+}
+
+function applyMirrorHeadersNode(res: http.ServerResponse, mirrorHeaders?: Record<string, string>): void {
+  if (!mirrorHeaders) return;
+  for (const [k, v] of Object.entries(mirrorHeaders)) {
+    res.setHeader(k, v);
+  }
+}
+
+function hasCandidateReplayCarrier(req: http.IncomingMessage, url: URL): boolean {
+  return Boolean(
+    url.search ||
+      req.headers.authorization ||
+      req.headers.cookie ||
+      req.headers['x-api-key'] ||
+      req.headers['api-key'] ||
+      req.headers['x-goog-api-key'],
+  );
+}
+
+async function nodeReqToWebRequest(
+  req: http.IncomingMessage,
+  url: URL,
+  signal: AbortSignal,
+): Promise<Request> {
+  const method = (req.method ?? 'GET').toUpperCase();
+  const headers = nodeHeadersToWebHeaders(req);
 
   let body: Uint8Array<ArrayBuffer> | undefined;
   if (method !== 'GET' && method !== 'HEAD') {
@@ -137,14 +162,36 @@ export function createTarpitMiddleware(
     const url = safeParseNodeUrl(req, config.trustedProxy !== 'none');
     const method = (req.method ?? 'GET').toUpperCase();
 
+    // Reject Fetch-forbidden methods cleanly before constructing a Web Request
+    if (FORBIDDEN_FETCH_METHODS.has(method)) {
+      res.statusCode = 405;
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Allow', 'GET, HEAD, POST, OPTIONS');
+      applyMirrorHeadersNode(res, config.mirrorHeaders);
+      res.end('Method Not Allowed');
+      return;
+    }
+
     // Fast body-free pre-check: never consume req stream for non-decoy routes!
     if (!engine.isDecoyCandidate(url, method)) {
+      // Still detect canary replays in headers/cookies/query on real routes without reading req body
+      if (hasCandidateReplayCarrier(req, url)) {
+        try {
+          const probeReq = new Request(url.toString(), { method: 'GET', headers: nodeHeadersToWebHeaders(req) });
+          await engine.inspectRealRouteReplay(probeReq, url, method, {
+            remoteAddress: req.socket?.remoteAddress,
+          });
+        } catch {
+          // Never interfere with a real route if probe fails
+        }
+      }
       if (next) {
         next();
         return;
       }
       res.statusCode = 404;
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      applyMirrorHeadersNode(res, config.mirrorHeaders);
       res.end('Not Found');
       return;
     }
@@ -174,7 +221,23 @@ export function createTarpitMiddleware(
 
       res.statusCode = 404;
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      applyMirrorHeadersNode(res, config.mirrorHeaders);
       res.end('Not Found');
+    } catch (err) {
+      // Never leak an unhandled promise rejection into Express/Connect middleware hosts
+      if (!res.headersSent) {
+        if (next) {
+          next();
+        } else {
+          res.statusCode = 404;
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+          applyMirrorHeadersNode(res, config.mirrorHeaders);
+          res.end('Not Found');
+        }
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+      console.error('[tokenmire] middleware error:', err);
     } finally {
       res.off('close', onResClose);
     }

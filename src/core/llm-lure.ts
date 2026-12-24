@@ -72,12 +72,20 @@ export function generateLlmPayload(ctx: LureContext): DecoyPayload {
     if (ctx.method !== 'GET' && ctx.method !== 'HEAD') {
       return openAiError(405, `Not allowed to ${ctx.method} on /v1/models.`, 'invalid_request_error', null, { ...base, headers: { ...base.headers, Allow: 'GET, HEAD' } });
     }
-    const createdRng = (id: string) => 1_700_000_000 + randInt(createRng(`llm-model-created:${id}`), 0, 60_000_000);
+    const modelCreated = (id: string): number => {
+      // Per-deployment seeded timestamp anchored to a realistic release-era floor so newer models are never anachronistic
+      const lower = id.toLowerCase();
+      const floor =
+        lower.includes('4-5') || lower.includes('4.5') || lower.includes('2.5') || lower.includes('4.1') || lower.includes('o3')
+          ? 1_743_465_600 // 2025-04-01 UTC
+          : 1_714_521_600; // 2024-05-01 UTC
+      return floor + randInt(createRng(`llm-model-created:v2:${ctx.config.seed}:${id}`), 0, 20_000_000);
+    };
     return jsonLure(
       200,
       {
         object: 'list',
-        data: ctx.stack.models.map((m) => ({ id: m.id, object: 'model', created: createdRng(m.id), owned_by: m.ownedBy })),
+        data: ctx.stack.models.map((m) => ({ id: m.id, object: 'model', created: modelCreated(m.id), owned_by: m.ownedBy })),
       },
       base,
     );

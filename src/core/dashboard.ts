@@ -37,7 +37,12 @@ function escapeHtmlAttr(s: string): string {
 function extractCookieToken(request: Request): string {
   const cookie = request.headers.get('cookie') ?? '';
   const match = cookie.match(/(?:^|;\s*)tm_auth=([^;]+)/);
-  return match ? decodeURIComponent(match[1]!.trim()) : '';
+  if (!match) return '';
+  try {
+    return decodeURIComponent(match[1]!.trim());
+  } catch {
+    return '';
+  }
 }
 
 function isAuthorized(request: Request, url: URL, expectedToken: string | undefined): boolean {

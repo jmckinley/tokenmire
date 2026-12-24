@@ -27,6 +27,11 @@ function parseNum(val: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+function clampNum(val: number, min: number, max: number): number {
+  if (!Number.isFinite(val)) return min;
+  return Math.min(max, Math.max(min, val));
+}
+
 function parseBool(val: string | undefined, fallback: boolean): boolean {
   if (val === undefined || val.trim() === '') return fallback;
   const norm = val.trim().toLowerCase();
@@ -148,24 +153,23 @@ export function configFromEnv(env: Record<string, string | undefined>): TarpitCo
       parseNum(env.MAX_KV_WRITES_PER_IP_PER_MIN, DEFAULT_CONFIG.maxKvWritesPerIpPerMinute),
     ),
     organizationHint: env.TARPIT_ORG_HINT?.trim() || undefined,
-    rotationWindowHours: parseNum(env.ROTATION_WINDOW_HOURS, DEFAULT_CONFIG.rotationWindowHours),
-    epochRefreshCooldownMin: parseNum(env.EPOCH_REFRESH_COOLDOWN_MIN, DEFAULT_CONFIG.epochRefreshCooldownMin),
-    decoysPerCategory: parseNum(env.DECOYS_PER_CATEGORY, DEFAULT_CONFIG.decoysPerCategory),
-    baseTtfbMs: parseNum(env.BASE_TTFB_MS, timingDefaults.baseTtfbMs),
-    dripDelayMs: parseNum(env.DRIP_DELAY_MS, timingDefaults.dripDelayMs),
-    dripChunks: parseNum(env.DRIP_CHUNKS, timingDefaults.dripChunks),
-    maxConcurrentPerIp: Math.max(1, parseNum(env.MAX_CONCURRENT_PER_IP, DEFAULT_CONFIG.maxConcurrentPerIp)),
-    maxGlobalConcurrentStreams: Math.max(
-      1,
-      parseNum(env.MAX_GLOBAL_CONCURRENT_STREAMS, DEFAULT_CONFIG.maxGlobalConcurrentStreams),
+    rotationWindowHours: clampNum(parseNum(env.ROTATION_WINDOW_HOURS, DEFAULT_CONFIG.rotationWindowHours), 0, 8760),
+    epochRefreshCooldownMin: clampNum(parseNum(env.EPOCH_REFRESH_COOLDOWN_MIN, DEFAULT_CONFIG.epochRefreshCooldownMin), 0, 10_080),
+    decoysPerCategory: Math.floor(clampNum(parseNum(env.DECOYS_PER_CATEGORY, DEFAULT_CONFIG.decoysPerCategory), 1, 50)),
+    baseTtfbMs: Math.floor(clampNum(parseNum(env.BASE_TTFB_MS, timingDefaults.baseTtfbMs), 0, 60_000)),
+    dripDelayMs: Math.floor(clampNum(parseNum(env.DRIP_DELAY_MS, timingDefaults.dripDelayMs), 0, 10_000)),
+    dripChunks: Math.floor(clampNum(parseNum(env.DRIP_CHUNKS, timingDefaults.dripChunks), 1, 100)),
+    maxConcurrentPerIp: Math.floor(clampNum(parseNum(env.MAX_CONCURRENT_PER_IP, DEFAULT_CONFIG.maxConcurrentPerIp), 1, 1000)),
+    maxGlobalConcurrentStreams: Math.floor(
+      clampNum(parseNum(env.MAX_GLOBAL_CONCURRENT_STREAMS, DEFAULT_CONFIG.maxGlobalConcurrentStreams), 1, 10_000),
     ),
     enableRobotsLure: parseBool(env.ENABLE_ROBOTS_LURE, DEFAULT_CONFIG.enableRobotsLure),
     alertWebhookUrl: env.ALERT_WEBHOOK_URL?.trim() || undefined,
     alertFormat: parseAlertFormat(env.ALERT_FORMAT, DEFAULT_CONFIG.alertFormat),
     pagerDutyRoutingKey: env.PAGERDUTY_ROUTING_KEY?.trim() || undefined,
-    alertCooldownSec: parseNum(env.ALERT_COOLDOWN_SEC, DEFAULT_CONFIG.alertCooldownSec),
+    alertCooldownSec: Math.floor(clampNum(parseNum(env.ALERT_COOLDOWN_SEC, DEFAULT_CONFIG.alertCooldownSec), 0, 86_400)),
     trustedProxy: parseProxyMode(env.TRUSTED_PROXY, DEFAULT_CONFIG.trustedProxy),
-    trustedProxyHops: Math.max(1, Math.floor(parseNum(env.TRUSTED_PROXY_HOPS, DEFAULT_CONFIG.trustedProxyHops))),
+    trustedProxyHops: Math.floor(clampNum(parseNum(env.TRUSTED_PROXY_HOPS, DEFAULT_CONFIG.trustedProxyHops), 1, 10)),
     mirrorHeaders: parseMirrorHeaders(env.MIRROR_HEADERS_JSON),
     upstreamOrigin: env.UPSTREAM_ORIGIN?.trim() || undefined,
     aiProvider: parseAiProvider(env.AI_PROVIDER, DEFAULT_CONFIG.aiProvider),
@@ -173,14 +177,14 @@ export function configFromEnv(env: Record<string, string | undefined>): TarpitCo
     aiModel: env.AI_MODEL?.trim() || undefined,
     aiBaseUrl: env.AI_BASE_URL?.trim() || undefined,
     aiBusinessContext: env.AI_BUSINESS_CONTEXT?.trim() || undefined,
-    aiMaxCallsPerHour: parseNum(env.AI_MAX_CALLS_PER_HOUR, DEFAULT_CONFIG.aiMaxCallsPerHour),
-    aiTimeoutMs: parseNum(env.AI_TIMEOUT_MS, DEFAULT_CONFIG.aiTimeoutMs),
+    aiMaxCallsPerHour: Math.floor(clampNum(parseNum(env.AI_MAX_CALLS_PER_HOUR, DEFAULT_CONFIG.aiMaxCallsPerHour), 0, 10_000)),
+    aiTimeoutMs: Math.floor(clampNum(parseNum(env.AI_TIMEOUT_MS, DEFAULT_CONFIG.aiTimeoutMs), 100, 60_000)),
     dashboardToken: env.DASHBOARD_TOKEN?.trim() || undefined,
     adminPathPrefix: env.ADMIN_PATH_PREFIX?.trim() || DEFAULT_CONFIG.adminPathPrefix,
     siemPushUrl: env.SIEM_PUSH_URL?.trim() || undefined,
     siemPushToken: env.SIEM_PUSH_TOKEN?.trim() || undefined,
     siemPushFormat: parseSiemFormat(env.SIEM_PUSH_FORMAT, DEFAULT_CONFIG.siemPushFormat),
-    throttleAfterHits: Math.max(1, Math.floor(parseNum(env.THROTTLE_AFTER_HITS, DEFAULT_CONFIG.throttleAfterHits ?? 1))),
+    throttleAfterHits: Math.floor(clampNum(parseNum(env.THROTTLE_AFTER_HITS, DEFAULT_CONFIG.throttleAfterHits ?? 1), 1, 100)),
     authGateLabyrinth: parseBool(env.AUTH_GATE_LABYRINTH, DEFAULT_CONFIG.authGateLabyrinth ?? false),
     enableAiLures: parseBool(env.ENABLE_AI_LURES, true),
     rootLures: parseRootLureMode(env.ROOT_LURES),

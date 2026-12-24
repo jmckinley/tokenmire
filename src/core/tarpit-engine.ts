@@ -126,10 +126,16 @@ function redactQuery(url: URL): string {
   return `?${parts.join('&')}`;
 }
 
-/** Redacts credential-named fields of a form-encoded body; JSON and other bodies are returned unchanged. */
+/** Redacts credential-named fields of form-encoded or JSON bodies before storing capturedSnippet. */
 function redactFormBody(body: string): string {
   const head = body.trimStart();
-  if (!body.includes('=') || head.startsWith('{') || head.startsWith('[')) return body;
+  if (head.startsWith('{') || head.startsWith('[')) {
+    return body.replace(
+      /("(?:key|token|api[-_]?key|access_token|id_token|refresh_token|client_secret|code|password|secret)"\s*:\s*)"(?:\\.|[^"\\])*"/gi,
+      `$1"${REDACTED}"`,
+    );
+  }
+  if (!body.includes('=')) return body;
   return body
     .split('&')
     .map((pair) => {
@@ -162,10 +168,40 @@ async function sha256Hex8(value: string): Promise<string> {
   return Array.from(digest.subarray(0, 4), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+function isAlgNoneOrEmptySigJwt(token: string): boolean {
+  if (!token.startsWith('eyJ')) return false;
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  if (!parts[2] || parts[2].length < 8) return true;
+  try {
+    const b64 = parts[0]!.replace(/-/g, '+').replace(/_/g, '/');
+    const hdr = JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4))) as { alg?: unknown };
+    return typeof hdr.alg === 'string' && hdr.alg.toLowerCase() === 'none';
+  } catch {
+    return false;
+  }
+}
+
+function isOurEs256JwtShape(token: string): boolean {
+  if (!token.startsWith('eyJ')) return false;
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  try {
+    const b64 = parts[0]!.replace(/-/g, '+').replace(/_/g, '/');
+    const hdr = JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4))) as { alg?: unknown; kid?: unknown };
+    return hdr.alg === 'ES256' && typeof hdr.kid === 'string' && hdr.kid.startsWith('k_');
+  } catch {
+    return false;
+  }
+}
+
 function isPlausibleCredentialValue(val: string): boolean {
   const trimmed = val.trim();
   if (!trimmed) return false;
-  if (/^Bearer\s+\S{12,}$/i.test(trimmed)) return true;
+  const bearerMatch = /^Bearer\s+(\S{12,})$/i.exec(trimmed);
+  if (bearerMatch) {
+    return !isAlgNoneOrEmptySigJwt(bearerMatch[1]!);
+  }
   if (/^Basic\s+[A-Za-z0-9+/=]{8,}$/i.test(trimmed)) return true;
   if (/^AKIA[A-Z2-7]{16}$/.test(trimmed)) return true;
   if (/^(?:sk_live_|ghs_|ghp_|npm_|hvs\.|sk-proj-|xoxb-|SG\.|TmpAdm!|rec-)\S{6,}$/.test(trimmed)) return true;
@@ -755,6 +791,98 @@ export class TarpitEngine {
     return this.resolveHit(url, nowMs, this.epoch) !== null;
   }
 
+  /**
+   * Body-free canary replay inspection for non-decoy (real) routes.
+   * Used both by handle() when a route misses and by Node/Express middleware
+   * so real-route canary replays are detected without touching req streams.
+   */
+  async inspectRealRouteReplay(
+    request: Request,
+    url: URL,
+    method: string,
+    options?: {
+      waitUntil?: (p: Promise<unknown>) => void;
+      nowMs?: number;
+      remoteAddress?: string;
+    },
+  ): Promise<boolean> {
+    const nowMs = options?.nowMs ?? Date.now();
+    const realRouteCanaries = await this.detectReplays(request, url, '', nowMs);
+    if (realRouteCanaries.length === 0) return false;
+
+    const upperMethod = method.toUpperCase();
+    const activeEpoch = this.epoch;
+    const ip = extractClientIp(request, this.config, options?.remoteAddress);
+    const nowIso = new Date(nowMs).toISOString();
+    const cadence = this.cadenceTracker.recordAndAssess(ip, nowMs);
+    const fingerprint = extractClientFingerprint(request, this.config.trustedProxy);
+    const hasFingerprint = Object.keys(fingerprint).length > 0;
+    const staticIndicators = detectArtexIndicators(request, url);
+    const canaryIndicators = realRouteCanaries.map((c) => `canary:replayed:${c.type}`);
+    const indicators = [...new Set([...staticIndicators, ...canaryIndicators, ...cadence.behavioralIndicators])];
+    const nextHitCount = this.sessionAlerts.getNextHitCount(ip);
+    const aiAgentScore = computeAiAgentScore({
+      canaryReplays: realRouteCanaries.length,
+      isLabyrinthHop: false,
+      isCredentialAttempt: false,
+      knownAofIndicators: staticIndicators.length,
+      burstCount2s: cadence.burstCount2s,
+      interRequestMs: cadence.interRequestMs,
+      sessionHitCount: nextHitCount,
+    });
+    const { session, severity, triggerReason } = this.sessionAlerts.recordHit({
+      ip,
+      nowIso,
+      category: 'labyrinth_hop',
+      artexIndicators: indicators,
+      isCredentialAttempt: false,
+      canaryReplayCount: realRouteCanaries.length,
+      aiAgentScore,
+      burstCount2s: cadence.burstCount2s,
+      fingerprint: hasFingerprint ? fingerprint : undefined,
+      bytesServed: 0,
+      tokensBurned: 0,
+      dripMs: 0,
+    });
+    const event: TarpitEvent = {
+      timestamp: nowIso,
+      ip,
+      method: upperMethod,
+      path: url.pathname.slice(0, 512),
+      query: redactQuery(url).slice(0, 1024),
+      category: 'labyrinth_hop',
+      statusCode: 0,
+      userAgent: (request.headers.get('user-agent') ?? '').slice(0, 512),
+      artexIndicators: indicators,
+      aiAgentScore,
+      interRequestMs: cadence.interRequestMs,
+      burstCount2s: cadence.burstCount2s,
+      canaryReplays: realRouteCanaries.map((c) => ({
+        type: c.type,
+        value: c.value,
+        originallyIssuedToIp: c.issuedToIp,
+      })),
+      fingerprint: hasFingerprint ? fingerprint : undefined,
+      estimatedBytesServed: 0,
+      estimatedTokensBurned: 0,
+      estimatedDripMs: 0,
+      windowId: 0,
+      epoch: activeEpoch,
+      severity,
+      triggerReason,
+      session,
+    };
+    this.telemetry.record(event);
+    this.onEvent?.(event);
+    const bgTasks = Promise.allSettled([
+      this.sessionAlerts.dispatchAlert(this.config, event, nowMs),
+      this.siemForwarder.push(this.config, event),
+    ]);
+    if (options?.waitUntil) options.waitUntil(bgTasks);
+    else void bgTasks;
+    return true;
+  }
+
   async handle(
     request: Request,
     options?: {
@@ -834,78 +962,11 @@ export class TarpitEngine {
     }
 
     if (!hit) {
-      // Even on real (non-decoy) routes, detect if an attacker replays a previously issued decoy canary!
-      const realRouteCanaries = await this.detectReplays(request, url, '', nowMs);
-      if (realRouteCanaries.length > 0) {
-        const ip = extractClientIp(request, this.config, options?.remoteAddress);
-        const nowIso = new Date(nowMs).toISOString();
-        const cadence = this.cadenceTracker.recordAndAssess(ip, nowMs);
-        const fingerprint = extractClientFingerprint(request, this.config.trustedProxy);
-        const hasFingerprint = Object.keys(fingerprint).length > 0;
-        const staticIndicators = detectArtexIndicators(request, url);
-        const canaryIndicators = realRouteCanaries.map((c) => `canary:replayed:${c.type}`);
-        const indicators = [...new Set([...staticIndicators, ...canaryIndicators, ...cadence.behavioralIndicators])];
-        const nextHitCount = this.sessionAlerts.getNextHitCount(ip);
-        const aiAgentScore = computeAiAgentScore({
-          canaryReplays: realRouteCanaries.length,
-          isLabyrinthHop: false,
-          isCredentialAttempt: false,
-          knownAofIndicators: staticIndicators.length,
-          burstCount2s: cadence.burstCount2s,
-          interRequestMs: cadence.interRequestMs,
-          sessionHitCount: nextHitCount,
-        });
-        const { session, severity, triggerReason } = this.sessionAlerts.recordHit({
-          ip,
-          nowIso,
-          category: 'labyrinth_hop',
-          artexIndicators: indicators,
-          isCredentialAttempt: false,
-          canaryReplayCount: realRouteCanaries.length,
-          aiAgentScore,
-          burstCount2s: cadence.burstCount2s,
-          fingerprint: hasFingerprint ? fingerprint : undefined,
-          bytesServed: 0,
-          tokensBurned: 0,
-          dripMs: 0,
-        });
-        const event: TarpitEvent = {
-          timestamp: nowIso,
-          ip,
-          method: upperMethod,
-          path: url.pathname.slice(0, 512),
-          query: url.search.slice(0, 1024),
-          category: 'labyrinth_hop',
-          statusCode: 0,
-          userAgent: (request.headers.get('user-agent') ?? '').slice(0, 512),
-          artexIndicators: indicators,
-          aiAgentScore,
-          interRequestMs: cadence.interRequestMs,
-          burstCount2s: cadence.burstCount2s,
-          canaryReplays: realRouteCanaries.map((c) => ({
-            type: c.type,
-            value: c.value,
-            originallyIssuedToIp: c.issuedToIp,
-          })),
-          fingerprint: hasFingerprint ? fingerprint : undefined,
-          estimatedBytesServed: 0,
-          estimatedTokensBurned: 0,
-          estimatedDripMs: 0,
-          windowId: 0,
-          epoch: activeEpoch,
-          severity,
-          triggerReason,
-          session,
-        };
-        this.telemetry.record(event);
-        this.onEvent?.(event);
-        const bgTasks = Promise.allSettled([
-          this.sessionAlerts.dispatchAlert(this.config, event, nowMs),
-          this.siemForwarder.push(this.config, event),
-        ]);
-        if (options?.waitUntil) options.waitUntil(bgTasks);
-        else void bgTasks;
-      }
+      await this.inspectRealRouteReplay(request, url, upperMethod, {
+        remoteAddress: options?.remoteAddress,
+        nowMs,
+        waitUntil: options?.waitUntil,
+      });
       return { matched: false };
     }
 
@@ -972,8 +1033,27 @@ export class TarpitEngine {
       }
     }
 
+    const bearerLooksLikeOurEs256 = Boolean(credential && isOurEs256JwtShape(credential));
+    const verifiedOurEs256 = unlockTypes.includes('jwt_token');
+    let es256Rejected = false;
+    if (
+      hit.decoy.category === 'labyrinth_hop' &&
+      isAuthGatedHop(this.config, url) &&
+      bearerLooksLikeOurEs256 &&
+      !verifiedOurEs256
+    ) {
+      const currentWindow = getWindowId(this.config, nowMs);
+      const windows = this.config.rotationWindowHours > 0 && currentWindow > 0 ? [currentWindow, currentWindow - 1] : [currentWindow];
+      const validSig = await verifyOidcJwt(this.config.seed, windows, credential!);
+      if (!validSig) {
+        es256Rejected = true;
+      }
+    }
+
     const authGated =
-      hit.decoy.category === 'labyrinth_hop' && isAuthGatedHop(this.config, url) && !hasAuthCredentials(request, url);
+      hit.decoy.category === 'labyrinth_hop' &&
+      isAuthGatedHop(this.config, url) &&
+      (!hasAuthCredentials(request, url) || es256Rejected);
     const payload = authGated
       ? buildUnauthorizedPayload()
       : generateDecoyPayload(this.config, hit.decoy, url, upperMethod, {
@@ -992,6 +1072,7 @@ export class TarpitEngine {
             accept: request.headers.get('accept') ?? undefined,
             mcpProtocolVersion: request.headers.get('mcp-protocol-version') ?? undefined,
             credential,
+            hasBasicAuth: /^Basic\s+[A-Za-z0-9+/=]{4,}$/i.test((request.headers.get('authorization') ?? '').trim()),
             unlockTypes,
             oidcJwks,
             oidcKid: signingKey?.kid,
