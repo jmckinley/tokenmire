@@ -353,6 +353,40 @@ export function runConfigDoctor(
     }
   }
 
+  // 11. AI Honeypot v2 lures (ENABLE_AI_LURES & ROOT_LURES)
+  const aiLuresRaw = env.ENABLE_AI_LURES?.trim().toLowerCase() ?? '';
+  const aiLuresEnabled = aiLuresRaw === '' || !['false', '0', 'off', 'no'].includes(aiLuresRaw);
+  const rootLuresRaw = env.ROOT_LURES?.trim().toLowerCase() || 'auto';
+  const upstreamSet = Boolean(env.UPSTREAM_ORIGIN?.trim());
+  if (!aiLuresEnabled) {
+    checks.push({
+      id: 'ai_lures',
+      status: 'pass',
+      message: 'ENABLE_AI_LURES=false (MCP, LLMJacking, AI config, and OIDC lures disabled).',
+    });
+  } else if (rootLuresRaw === 'auto' || rootLuresRaw === 'on' || rootLuresRaw === 'off') {
+    checks.push({
+      id: 'ai_lures',
+      status: 'pass',
+      message: `AI Honeypot v2 lures enabled (MCP, LLM gateway, AI canaries, OIDC/JWKS; ROOT_LURES="${rootLuresRaw}").`,
+    });
+    if (rootLuresRaw === 'on' && upstreamSet) {
+      checks.push({
+        id: 'root_lures_upstream',
+        status: 'warn',
+        message: 'ROOT_LURES="on" with UPSTREAM_ORIGIN set — /mcp, /v1/models, and /v1/chat/completions will be claimed ahead of your upstream.',
+        fix: 'Use ROOT_LURES="auto" (default) unless your upstream does not serve /mcp or /v1/*.',
+      });
+    }
+  } else {
+    checks.push({
+      id: 'ai_lures',
+      status: 'fail',
+      message: `Invalid ROOT_LURES="${rootLuresRaw}".`,
+      fix: 'Set ROOT_LURES to "auto", "on", or "off".',
+    });
+  }
+
   const passCount = checks.filter((c) => c.status === 'pass').length;
   const warnCount = checks.filter((c) => c.status === 'warn').length;
   const failCount = checks.filter((c) => c.status === 'fail').length;

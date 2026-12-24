@@ -2223,5 +2223,17 @@ describe('Stealth / KV-quota hardening', () => {
         assert.match(c.message, /0\.\.1000/, bad);
       }
     });
+
+    it('validates ENABLE_AI_LURES and ROOT_LURES (failing typos and warning on ROOT_LURES=on + UPSTREAM_ORIGIN)', () => {
+      assert.equal(check({}, 'ai_lures')!.status, 'pass');
+      assert.match(check({ ENABLE_AI_LURES: 'false' }, 'ai_lures')!.message, /disabled/);
+      const badRoot = runConfigDoctor({ ...good, ROOT_LURES: 'always' }, '22.18.0');
+      assert.equal(badRoot.ok, false);
+      assert.equal(badRoot.checks.find((x) => x.id === 'ai_lures')!.status, 'fail');
+      const conflict = check({ ROOT_LURES: 'on', UPSTREAM_ORIGIN: 'https://app.example.com' }, 'root_lures_upstream')!;
+      assert.equal(conflict.status, 'warn');
+      assert.match(conflict.message, /claimed ahead of your upstream/);
+      assert.equal(check({ ROOT_LURES: 'auto', UPSTREAM_ORIGIN: 'https://app.example.com' }, 'root_lures_upstream'), undefined);
+    });
   });
 });

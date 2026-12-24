@@ -100,26 +100,29 @@
         <a href="#features">How It Works</a>
         <a href="#quickstart">60s Setup</a>
         <a href="https://github.com/jmckinley/tokenmire" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a href="https://github.com/jmckinley/tokenmire/releases/latest/download/TokenMire-Deck.pdf" target="_blank" rel="noopener noreferrer">Overview Deck (PDF)</a>
+        <a href="https://github.com/jmckinley/tokenmire/releases/download/v1.1.0/TokenMire-RedTeam-Deck.pdf" target="_blank" rel="noopener noreferrer">Red-Team Deck (PDF)</a>
+        <a href="https://github.com/jmckinley/tokenmire/releases/download/v1.1.0/TokenMire-RedTeam-Deck.mp4" target="_blank" rel="noopener noreferrer">Video Walkthrough</a>
         <a href="https://github.com/jmckinley/tokenmire/blob/main/docs/SETUP.md" target="_blank" rel="noopener noreferrer">SIEM Docs</a>
       </div>
     </nav>
 
     <section class="hero">
-      <div class="eyebrow">Open-Source Passive Tarpit for Autonomous AI Scanners</div>
+      <div class="eyebrow">TokenMire v1.1.0 · Open-Source Passive Honeypot for AI Hacking Agents</div>
       <h1>Make AI hackers pay for your defense.</h1>
       <p>
-        <strong>TokenMire</strong> is a zero-dependency passive tarpit for Cloudflare Workers, Node.js, and Docker. Each deployment generates its own rotating decoy routes and fake assets to slow down automated agents like ARTEX and send high-signal alerts to Slack, PagerDuty, and your SIEM.
+        <strong>TokenMire</strong> is a zero-dependency passive edge honeypot for Cloudflare Workers, Node.js, and Docker. Each deployment generates rotating decoy routes, an <strong>MCP server lure</strong>, an <strong>OpenAI LLMJacking gateway</strong>, <strong>query-aware GraphQL</strong>, <strong>ES256 OIDC/JWKS</strong>, and synthetic AI/cloud canaries to stall agents like ARTEX and alert your SIEM.
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="#quickstart">Deploy in 60 Seconds</a>
         <a class="btn btn-secondary" href="https://deploy.workers.cloudflare.com/?url=https://github.com/jmckinley/tokenmire" target="_blank" rel="noopener noreferrer">1-Click Cloudflare Workers</a>
-        <a class="btn btn-secondary" href="https://github.com/jmckinley/tokenmire/releases/latest/download/TokenMire-Deck.pdf" target="_blank" rel="noopener noreferrer">View Overview Deck (PDF)</a>
+        <a class="btn btn-secondary" href="https://github.com/jmckinley/tokenmire/releases/download/v1.1.0/TokenMire-RedTeam-Deck.pdf" target="_blank" rel="noopener noreferrer">Red-Team Deck (PDF)</a>
+        <a class="btn btn-secondary" href="https://github.com/jmckinley/tokenmire/releases/download/v1.1.0/TokenMire-RedTeam-Deck.mp4" target="_blank" rel="noopener noreferrer">Watch 3-Min Video</a>
       </div>
       <div class="pills">
         <span class="pill green">MIT Licensed • $0 Forever</span>
-        <span class="pill">Passive Design • Provided AS-IS</span>
-        <span class="pill">STIX 2.1 • OCSF • CEF • ECS • Canaries</span>
+        <span class="pill green">271/271 Tests (97.6% Cov) • 5 Red-Team Rounds</span>
+        <span class="pill">MCP • LLMJacking • Silent Canary Mode</span>
+        <span class="pill">STIX 2.1 • OCSF • CEF • ECS • TARPIT_KV</span>
       </div>
     </section>
 
@@ -139,16 +142,16 @@
       <p class="sub">Hardened against common static fingerprints and automated token parsers.</p>
       <div class="grid-3">
         <div class="card">
-          <h3>Polymorphic + Post-Attack Refresh</h3>
-          <p>Per-seed URL catalogs, 24h time-window rotation, 4 stateless labyrinth hop grammars, and cooldown-gated post-attack epoch refreshes with graceful overlap.</p>
+          <h3>MCP Server &amp; LLMJacking Lures</h3>
+          <p>Stateless JSON-RPC 2.0 MCP server (8 bait tools dripping canary keys + labyrinth cursors) and OpenAI-compatible <code>/v1/models</code> + <code>/v1/chat/completions</code> (<code>429 insufficient_quota</code>) with safe <code>ROOT_LURES=auto</code>.</p>
         </div>
         <div class="card">
-          <h3>Valid Fake Assets + Optional AI</h3>
-          <p>Real Base64URL JSON JWTs, Base32 AWS <code>AKIA</code> keys, valid bcrypt hashes, true gzip streams, and optional Gemini/OpenAI/Ollama synthesis with strict hourly budget caps.</p>
+          <h3>Cryptographically Valid Canaries</h3>
+          <p>Seed-derived ES256 JWTs verified against a real WebCrypto JWKS, <code>openssl</code>/<code>ssh-keygen</code>-valid PEMs, CRC32 GitHub/npm tokens, and stateless OpenAI, Anthropic, Gemini, and Hugging Face canaries.</p>
         </div>
         <div class="card">
-          <h3>Canary Replay &amp; 7 SIEM Feeds</h3>
-          <p>Detects cross-IP replay of fake JWTs/AWS keys, scores parallel worker bursts (0–100), clusters by JA4/ASN, and exports CEF, ECS, OCSF, STIX 2.1, Canary Watchlists &amp; WAF IOCs.</p>
+          <h3>Stealth Mode, KV &amp; 7 SIEM Feeds</h3>
+          <p>Switch between drip throttling (<code>HEAD_MATCH_TTFB</code>) and wire-speed <code>TARPIT_MODE=stealth</code>, share SHA-256 canaries via optional <code>TARPIT_KV</code> (IPv6 <code>/64</code> budgeted), and export CEF, ECS, OCSF, STIX 2.1 &amp; WAF IOCs.</p>
         </div>
       </div>
     </section>
@@ -212,6 +215,9 @@
         { cat: 'backup_dump', p: `/${pick(r, BAKS)}/${org}${sep}${pick(r, SVCS)}_2026-12.sql.gz` },
         { cat: 'debug_telemetry', p: `/${pick(r, DBGS)}/${pick(r, SVCS)}/${pick(r, ENDS)}` },
         { cat: 'graphql_internal', p: `/${org}/gql/v${1 + Math.floor(r()*2)}` },
+        { cat: 'ai_mcp', p: `/api/v${1 + Math.floor(r()*2)}/${pick(r, SVCS)}/mcp` },
+        { cat: 'ai_llm_api', p: `/${pick(r, SVCS)}/openai/v1/models` },
+        { cat: 'oidc_discovery', p: `/auth/${org}-${pick(r, ENVS)}/.well-known/jwks.json` },
       ];
       document.getElementById('path-grid').innerHTML = items.map(it =>
         `<div class="path-item"><span>${it.p}</span><span class="cat-tag">${it.cat}</span></div>`
