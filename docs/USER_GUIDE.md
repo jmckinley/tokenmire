@@ -1,4 +1,4 @@
-# TokenMire User & Operator Guide (v1.2.0)
+# TokenMire User & Operator Guide (v1.3.0)
 
 This guide explains how to operate TokenMire day-to-day: choosing operating modes, understanding every decoy and protocol lure, planting offline Canarytokens, embedding BYO honey keys, integrating SIEM feeds, and triaging alerts.
 
@@ -37,9 +37,9 @@ TokenMire is a **strictly passive**, zero-dependency deception engine. It never 
 - **OpenAI LLMJacking Gateway (`ai_llm_api`):** `/v1/models` (200 with deployment-unique model timestamps on canary keys) and `/v1/chat/completions` (`401` on missing/foreign keys, `429 insufficient_quota` on canary keys; zero inference, zero SSE).
 - **OIDC Discovery & JWKS (`oidc_discovery`):** Polymorphic issuer path (never touches root `/.well-known/*`), real WebCrypto ES256 JWKS that cryptographically verifies decoy admin login JWTs, plus `/connect/token` (`client_secret_basic` + `client_secret_post`) and `/connect/userinfo`.
 
-### Infrastructure & Workflow Lures (v1.2.0)
-- **S3-Compatible Object Store (`s3_lure`):** MinIO/Ceph-flavored path-style S3 endpoint referenced via `S3_ENDPOINT_URL` in `.env` and `.tfstate`. Verifies real **WebCrypto AWS SigV4** signatures against HMAC `AKIA` pool pairs or your BYO honey AWS pair (`403` XML on invalid/missing signatures; `200` sorted `ListBucketResult` XML and `GetObject` on valid signatures).
-- **Kubernetes API (`k8s_api`):** Referenced by the `.kube/config` decoy (`server:` points to a Rancher/Teleport-style proxied HTTPS path with no fake CA). Serves `/version`, `/api`, `/api/v1` (`APIResourceList`), `/apis`, `/api/v1/namespaces`, and `/api/v1/namespaces/<ns>/secrets` with `Audit-Id` headers and Kubernetes `Status` error objects.
+### Infrastructure & Workflow Lures (v1.2 / v1.3)
+- **S3-Compatible Object Store (`s3_lure`):** MinIO/Ceph-flavored path-style S3 endpoint referenced via `S3_ENDPOINT_URL` in `.env` and `.tfstate`. Verifies real **WebCrypto AWS SigV4** signatures against HMAC `AKIA` pool pairs or your BYO honey AWS pair (`403` XML on invalid/missing signatures; `200` sorted `ListBucketResult` XML with `max-keys`/`delimiter=/` `<CommonPrefixes>`, `?location`, real RFC 1321 MD5 `ETag` headers, and HTTP `Range` `206`/`416` on `GetObject`).
+- **Kubernetes API (`k8s_api`):** Referenced by the `.kube/config` decoy (`server:` points to a Rancher/Teleport-style proxied HTTPS path with no fake CA). Serves `/version` (`1.30–1.32`), `/api`, `/apis` (both classic discovery and `kubectl` v1.27–1.36+ **Aggregated Discovery** negotiating `v2` vs `v2beta1` `APIGroupDiscoveryList`), `/api/v1` (`APIResourceList`), `/api/v1/namespaces`, and `/api/v1/namespaces/<ns>/secrets` with `Audit-Id` headers and Kubernetes `Status` error objects.
 - **Async Export Job Polling (`export_job`):** Linked from admin logins and labyrinth pages. `POST` returns `202 Accepted` with a unique HMAC-signed `job_id`; `GET` transitions deterministically from `queued` -> `processing` -> `completed` (linking to a labyrinth export hop) -> `410 Gone` after 1 hour. Unsigned/tampered IDs return `404`.
 
 ---
@@ -153,10 +153,10 @@ node src/cli.ts doctor --compare https://origin.com/  # Diff origin vs decoy hea
 node src/cli.ts paths --seed <seed> --org acme        # Preview current polymorphic catalog
 node src/cli.ts mint-canary --type mcp --label dev --origin https://origin.com
 node src/cli.ts test-alert --format slack             # Preview or send test alert
-npm run verify                                        # Run all 467 tests + V8 coverage + CLI smoke
+npm run verify                                        # Run all 505 tests + V8 coverage + CLI smoke
 ```
 
 ### Common Troubleshooting
-- **Cloudflare Workers dashboard shows only partial traffic:** On Workers, `/_tarpit/dashboard` and pull feeds read the isolate's in-memory buffer. Configure `ALERT_WEBHOOK_URL` and `SIEM_PUSH_URL` for global cross-isolate aggregation.
+- **Cloudflare Workers dashboard shows only partial traffic:** Without `TARPIT_DO`, `/_tarpit/dashboard` and pull feeds read the answering isolate's in-memory buffer. Bind the optional `TokenMireStateDO` Durable Object (`TARPIT_DO`, see [Installation Guide](./INSTALLATION.md)) for durable global aggregation (`X-TokenMire-State: global`), and/or configure `ALERT_WEBHOOK_URL` and `SIEM_PUSH_URL` for global push delivery.
 - **`npm run doctor` warns about `BASE_TTFB_MS` in `stealth` mode:** Explicitly set timing variables override the `stealth` preset. Remove `BASE_TTFB_MS`, `DRIP_DELAY_MS`, and `DRIP_CHUNKS` from `.env` or `wrangler.toml` when using `TARPIT_MODE=stealth`.
 - **`kubectl` or `aws s3` gets `401` / `403`:** Confirm `TARPIT_SEED` is identical across all isolates (never ephemeral), and for S3 verify the client clock is within 15 minutes of UTC.

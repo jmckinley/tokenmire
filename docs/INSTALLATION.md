@@ -1,4 +1,4 @@
-# TokenMire Installation & Deployment Guide (v1.2.0)
+# TokenMire Installation & Deployment Guide (v1.3.0)
 
 This guide walks through installing, configuring, and hardening TokenMire across local Node.js, Cloudflare Workers, Express/Node middleware, and Docker/Nginx.
 
@@ -21,7 +21,7 @@ git clone https://github.com/jmckinley/tokenmire.git
 cd tokenmire
 ```
 
-Verify everything passes locally before deploying (runs 467 tests, >=90% V8 coverage, and CLI smoke tests in ~12 seconds):
+Verify everything passes locally before deploying (runs 505 tests, >=90% V8 coverage, and CLI smoke tests in ~12 seconds):
 
 ```bash
 npm run verify
@@ -131,7 +131,17 @@ npx wrangler kv namespace create TARPIT_KV
 
 Uncomment the `[[kv_namespaces]]` block in `wrangler.toml` and paste your namespace `id`. `MAX_KV_WRITES_PER_IP_PER_MIN` (default `20`) caps per-IP (IPv6 `/64`) writes per minute.
 
-### Step 5: Deploy and Verify
+### Step 5: Optional `TARPIT_DO` Durable Object (Unified Global Dashboard & Pull SIEM)
+
+By default on Cloudflare Workers, push webhooks (`ALERT_WEBHOOK_URL`) and push SIEM (`SIEM_PUSH_URL`) aggregate globally, while `/_tarpit/api/stats` and pull SIEM feeds read the answering isolate's in-memory buffer.
+
+To unify `/_tarpit/api/stats` and pull `/_tarpit/siem/*` across every Cloudflare edge PoP with durable storage across restarts/evictions:
+
+1. Uncomment the `[[durable_objects.bindings]]` (`name = "TARPIT_DO"`, `class_name = "TokenMireStateDO"`) and `[[migrations]]` (`new_sqlite_classes = ["TokenMireStateDO"]`) blocks in `wrangler.toml`.
+2. Deploy with `npx wrangler deploy`.
+3. Authenticated stats/SIEM responses will carry `X-TokenMire-State: global` when served from `TARPIT_DO`, or `X-TokenMire-State: local` if falling back fail-open to local isolate state.
+
+### Step 6: Deploy and Verify
 
 ```bash
 npx wrangler deploy

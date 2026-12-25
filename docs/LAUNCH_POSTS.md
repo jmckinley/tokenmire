@@ -1,4 +1,4 @@
-# TokenMire v1.2.0 Launch Posts & Follow-Up Copy
+# TokenMire v1.3.0 Launch Posts & Follow-Up Copy
 
 Copy-paste drafts for Reddit follow-up comments, Hacker News, LinkedIn, and X.
 
@@ -8,13 +8,13 @@ Copy-paste drafts for Reddit follow-up comments, Hacker News, LinkedIn, and X.
 
 > Quick update after putting TokenMire through seven rounds of independent black-box red-teaming (Claude Code + Fable, running from `/tmp` with `curl` only and zero source access):
 >
-> **What changed in `v1.2.0`:**
+> **What changed in `v1.3.0`:**
 > - **HMAC-SHA256 stateless canaries & non-rotating planted tripwires:** cross-isolate `AKIA` verification with zero KV writes, plus `node src/cli.ts mint-canary` for permanent offline webhook/MCP/kubeconfig/S3/env tripwires.
 > - **Strict auth realism & BYO real honey credentials:** `AUTH_GATE_MODE=strict` (6/6 perfect in Round 7: rejects `Basic`, random Bearer, `alg:none`, and tampered ES256 JWTs), `AUTH_GATE_GRAPHQL`, and optional `HONEY_*` slots to embed your own zero-permission CloudTrail/GitHub/AI honey keys with masked telemetry.
-> - **S3 SigV4, Kubernetes API & async export job lures:** MinIO/Ceph S3 lure with real WebCrypto AWS SigV4 verification, tripwire-depth K8s API (`/version`, `/api`, `/api/v1`, `/api/v1/namespaces/<ns>/secrets`), and HMAC-signed async export job polling (`202` -> `queued` -> `processing` -> `completed`).
-> - **Native MITRE ATT&CK & MITRE Engage enrichment** across JSON, ECS, OCSF v1.3, CEF, and STIX 2.1, plus fail-closed `/_tarpit/siem/ioc` filters.
+> - **Real-client S3 SigV4, Kubernetes API & async export job lures:** MinIO/Ceph S3 lure with real WebCrypto AWS SigV4, RFC 1321 MD5 `ETag`, HTTP `Range` (`206`/`416`), and `?location` (verified with real `curl --aws-sigv4`); K8s API with `v2`/`v2beta1` Aggregated Discovery (verified with real `kubectl` 1.36); and HMAC-signed async export jobs.
+> - **Native MITRE ATT&CK & MITRE Engage enrichment** across JSON, ECS, OCSF v1.3, CEF, and STIX 2.1, fail-closed `/_tarpit/siem/ioc` filters, and optional durable Cloudflare Durable Object (`TARPIT_DO`) global state.
 >
-> **Verification:** 467/467 tests passing (97.9% line coverage, zero runtime deps, CI green) across 7 rounds of black-box red-teaming. In Round 7, the black-box agent hit 93 decoys, triggered 130 canary replays and 19 MITRE STIX attack patterns, burned ~16.6k tokens and 32.6s of delay, and found zero crashes, 500s, or auth bypasses.
+> **Verification:** 505/505 tests passing (98.0% line & function coverage, zero runtime deps, CI green) across 7 rounds of black-box red-teaming. In Round 7, the black-box agent hit 93 decoys, triggered 130 canary replays and 19 MITRE STIX attack patterns, burned ~16.6k tokens and 32.6s of delay, and found zero crashes, 500s, or auth bypasses.
 >
 > - **8-Slide Red-Team Summary PDF:** https://github.com/jmckinley/tokenmire/releases/download/v1.2.0/TokenMire-RedTeam-Deck.pdf
 > - **12-Slide Request-by-Request Live Attack Deck:** https://github.com/jmckinley/tokenmire/releases/download/v1.2.0/TokenMire-Live-Attack-Deck.pdf
@@ -25,7 +25,7 @@ Copy-paste drafts for Reddit follow-up comments, Hacker News, LinkedIn, and X.
 
 ## 1. Hacker News (`Show HN`)
 
-**Title:** `Show HN: TokenMire v1.2 - Polymorphic edge honeypot for AI hacking agents, MCP, S3 & K8s`
+**Title:** `Show HN: TokenMire v1.3 - Polymorphic edge honeypot for AI hacking agents, MCP, S3 & K8s`
 
 **URL:** `https://github.com/jmckinley/tokenmire`
 
@@ -44,7 +44,7 @@ Copy-paste drafts for Reddit follow-up comments, Hacker News, LinkedIn, and X.
 > - **Offline-valid fake assets:** `openssl`-valid ECDSA P-256 and `ssh-keygen`-valid Ed25519 keys, IEEE CRC32 GitHub/npm tokens, signed `_csrf` tokens, real `.gz` streams, and format-exact OpenAI/Anthropic/Gemini/Hugging Face canaries.
 > - **Stealth or tarpit:** Choose drip throttling (with optional `HEAD_MATCH_TTFB=true` and `THROTTLE_AFTER_HITS=2`) or wire-speed Silent Canary Mode (`TARPIT_MODE=stealth`). Exports Slack/Discord/PagerDuty webhooks plus CEF, ECS, OCSF v1.3, STIX 2.1, NDJSON, CloudTrail watchlists, and WAF IP lists.
 >
-> We put it through 7 rounds of independent black-box red-teaming and now run 467 tests (97.9% line coverage) in CI. Strictly passive (no hack-back), MIT licensed, provided as-is.
+> We put it through 7 rounds of independent black-box red-teaming and now run 505 tests (98.0% line coverage) in CI, including real `curl --aws-sigv4` and `kubectl` 1.36 interop tests. Strictly passive (no hack-back), MIT licensed, provided as-is.
 >
 > Code: https://github.com/jmckinley/tokenmire
 > Red-Team Deck (PDF): https://github.com/jmckinley/tokenmire/releases/download/v1.2.0/TokenMire-RedTeam-Deck.pdf
@@ -60,15 +60,15 @@ Copy-paste drafts for Reddit follow-up comments, Hacker News, LinkedIn, and X.
 >
 > Every fake response they parse costs them real LLM tokens and time, and any replayed credential gives defenders an unmistakable 100/100 alert.
 >
-> I just released TokenMire v1.2.0, a free MIT-licensed, zero-dependency passive edge honeypot for Cloudflare Workers (free tier), Node/Express, and Docker: https://github.com/jmckinley/tokenmire
+> I just released TokenMire v1.3.0, a free MIT-licensed, zero-dependency passive edge honeypot for Cloudflare Workers (free tier), Node/Express, and Docker: https://github.com/jmckinley/tokenmire
 >
-> What's inside v1.2.0:
-> - Stateless decoy MCP server (JSON-RPC 2.0, 5-8 rotating bait tools), OpenAI LLMJacking gateway, WebCrypto AWS SigV4 S3 lure, Kubernetes API lure, and HMAC-signed async export jobs
+> What's inside v1.3.0:
+> - Stateless decoy MCP server (JSON-RPC 2.0, 5-8 rotating bait tools), OpenAI LLMJacking gateway, WebCrypto AWS SigV4 S3 lure (MD5 ETag + Range), Kubernetes API lure (`v2`/`v2beta1` aggregated discovery tested with real `kubectl` 1.36), and HMAC-signed async export jobs
 > - HMAC-SHA256 stateless canaries, non-rotating `mint-canary` planted tripwires, and BYO real CloudTrail/GitHub/AI honey credentials
-> - Strict cross-isolate auth (`AUTH_GATE_MODE=strict`), query-aware GraphQL, and ES256 OIDC/JWKS
+> - Strict cross-isolate auth (`AUTH_GATE_MODE=strict`), query-aware GraphQL, ES256 OIDC/JWKS, and optional durable Cloudflare Durable Object (`TARPIT_DO`) global state
 > - Native MITRE ATT&CK & MITRE Engage enrichment across 7 SIEM feeds (STIX 2.1, OCSF v1.3, CEF, ECS, CloudTrail watchlists, filtered WAF IOCs)
 >
-> We put it through 7 rounds of independent black-box red-teaming (467/467 tests passing, 97.9% line coverage).
+> We put it through 7 rounds of independent black-box red-teaming (505/505 tests passing, 98.0% line coverage).
 >
 > Red-Team Deck PDF: https://github.com/jmckinley/tokenmire/releases/download/v1.2.0/TokenMire-RedTeam-Deck.pdf
 > 3-Min Video Walkthrough: https://github.com/jmckinley/tokenmire/releases/download/v1.2.0/TokenMire-RedTeam-Deck.mp4
@@ -81,8 +81,8 @@ Copy-paste drafts for Reddit follow-up comments, Hacker News, LinkedIn, and X.
 
 > Autonomous AI scanners are now sweeping the internet for exposed MCP servers, GraphQL schemas, and LLM API keys.
 >
-> I just shipped TokenMire v1.2.0 (MIT, zero deps, runs free on Cloudflare Workers / Node / Docker): polymorphic passive honeypot with MCP, LLMJacking, S3 SigV4, K8s API, HMAC stateless canaries, BYO honey keys, strict auth, and MITRE ATT&CK SIEM feeds.
+> I just shipped TokenMire v1.3.0 (MIT, zero deps, runs free on Cloudflare Workers / Node / Docker): polymorphic passive honeypot with MCP, LLMJacking, S3 SigV4 (MD5/Range), K8s API (tested with kubectl 1.36), HMAC stateless canaries, BYO honey keys, durable DO state, and MITRE ATT&CK SIEM feeds.
 >
-> 467 tests (97.9% cov), 7 live red-team rounds.
+> 505 tests (98.0% cov), 7 live red-team rounds.
 >
-> Code + Red-Team Deck: https://github.com/jmckinley/tokenmire/releases/tag/v1.2.0
+> Code + Release: https://github.com/jmckinley/tokenmire/releases/tag/v1.3.0

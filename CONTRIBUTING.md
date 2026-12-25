@@ -34,13 +34,13 @@ npm run doctor
 
 | Area | File(s) | Ideas for Community Enhancements |
 | :--- | :--- | :--- |
-| **Decoy Paths & Hops** | `src/core/path-generator.ts` | Add new URL templates, industry vocabularies, or additional stateless hop grammars |
-| **Prized Fake Assets** | `src/core/asset-generator.ts`, `src/core/decoy-responses.ts` | Add Terraform `.tfstate`, Kubernetes manifests, Postman collections, or realistic SaaS schemas |
-| **Signals & Scoring** | `src/core/signals.ts`, `src/core/tarpit-engine.ts` | Add HTTP/2 header-order heuristics, JA4H scoring, or ASN enrichment hooks |
-| **SIEM & Threat Feeds** | `src/core/siem.ts`, `src/core/dashboard.ts` | Add CrowdSec bouncer format, TAXII 2.1 collection endpoints, or Syslog/RFC 5424 output |
+| **Decoy Paths & Hops** | `src/core/path-generator.ts`, `src/core/lure-paths.ts` | Add new URL templates, industry vocabularies, or additional stateless hop grammars |
+| **Prized Fake Assets & Lures** | `src/core/asset-generator.ts`, `src/core/decoy-responses.ts`, `src/core/mcp-lure.ts`, `src/core/llm-lure.ts`, `src/core/s3-lure.ts`, `src/core/s3-listing.ts`, `src/core/k8s-lure.ts`, `src/core/k8s-discovery.ts`, `src/core/job-lure.ts`, `src/core/oidc-lure.ts` | Add Postman collections, additional cloud/CI lures, or realistic SaaS schemas |
+| **Canaries, Crypto & Auth** | `src/core/hmac-canaries.ts`, `src/core/ai-canaries.ts`, `src/core/honey-credentials.ts`, `src/core/planted-canaries.ts`, `src/core/credential-gate.ts`, `src/core/crypto-keys.ts`, `src/core/md5.ts` | Add new provider canary formats or additional planted artifact templates |
+| **Engine, Signals & MITRE** | `src/core/tarpit-engine.ts`, `src/core/signals.ts`, `src/core/client-ip.ts`, `src/core/mitre.ts` | Add HTTP/2 header-order heuristics, JA4H scoring, or ASN enrichment hooks |
+| **SIEM, Dashboard & State** | `src/core/siem.ts`, `src/core/dashboard.ts`, `src/core/kv-canary-store.ts`, `src/core/state-sync.ts`, `src/core/state-persist.ts`, `src/core/event-normalize.ts` | Add CrowdSec bouncer format, TAXII 2.1 collection endpoints, or Redis/D1 state backends |
 | **AI Decoy Synthesizer** | `src/core/ai-synthesizer.ts` | Add Anthropic Messages API adapter or structured JSON-schema constrained generation |
-| **Runtime Adapters** | `src/adapters/` | Add Vercel Edge Middleware, AWS Lambda@Edge, Fastly Compute, Deno Deploy, or Caddy/Nginx plugins |
-| **State Backends** | `src/core/alerting.ts`, `src/core/signals.ts` | Add optional Cloudflare KV / Durable Objects or Redis adapters for multi-region session & canary sharing |
+| **Runtime Adapters** | `src/adapters/cloudflare.ts`, `src/adapters/node.ts` | Add Vercel Edge Middleware, AWS Lambda@Edge, Fastly Compute, Deno Deploy, or Caddy plugins |
 
 ---
 
