@@ -7,7 +7,9 @@
 [![Provided AS-IS](https://img.shields.io/badge/Provided-AS--IS%20%7C%20No%20Warranty-64748b.svg)](./LICENSE)
 [![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/jmckinley/tokenmire)
 
-A zero-dependency passive tarpit and deception utility built to slow down autonomous offensive AI agents (such as ARTEX, ScopeWeaver, AntiFox, and PentAGI), consume their LLM token budgets, and emit SIEM and alert telemetry.
+A zero-dependency passive tarpit and deception utility built to slow down autonomous offensive AI agents (such as ARTEX, ScopeWeaver, AntiFox, and PentAGI), consume their LLM token budgets, and emit MITRE-enriched SIEM and alert telemetry.
+
+**Documentation:** **[Installation Guide](./docs/INSTALLATION.md)** · **[User & Operator Guide](./docs/USER_GUIDE.md)** · **[Integration Recipes](./docs/SETUP.md)** · **[v1.2.0 Release & Red-Team Deck](https://github.com/jmckinley/tokenmire/releases/tag/v1.2.0)** · **[Landing Page](https://jmckinley.github.io/tokenmire/)**
 
 > **Disclaimer:** TokenMire is provided **"AS IS"** with **no warranty and no liability** (see [LICENSE](./LICENSE) and [Disclaimer](#disclaimer--limitation-of-liability) below). It is not legal or security advice and does not guarantee prevention or detection of any attack. Deploy only on infrastructure you own or are authorized to protect, at your own risk.
 
@@ -82,14 +84,11 @@ Open `http://localhost:8787/_tarpit/dashboard` (using your `DASHBOARD_TOKEN` fro
 
 ---
 
-## Deployment & Integration Guides
+## Deployment, Installation & User Guides
 
-See **[docs/SETUP.md](./docs/SETUP.md)** for copy-paste guides covering:
-* Cloudflare Workers (in front of an existing site — optional `TARPIT_KV` shares SHA-256 hashed canaries globally across isolates with a per-IP/IPv6 `/64` write budget, stateless AI canaries need zero KV writes, and push webhooks + push SIEM work globally)
-* Express / Node.js middleware (skips non-decoy routes before touching request bodies)
-* Docker Compose & Nginx sidecar (`ghcr.io/jmckinley/tokenmire:latest`)
-* Slack, Discord, and PagerDuty webhooks
-* Splunk HEC, Microsoft Sentinel, AWS Security Lake (OCSF), Elastic, MISP/OpenCTI (STIX 2.1), CloudTrail Canary Watchlists, and Cloudflare WAF IP lists
+* **[Installation & Deployment Guide (`docs/INSTALLATION.md`)](./docs/INSTALLATION.md):** Step-by-step setup for Node.js/systemd, Cloudflare Workers (secrets, `TARPIT_KV`, standalone vs. `UPSTREAM_ORIGIN`), Express middleware, Docker Compose/Nginx, and a production hardening checklist.
+* **[User & Operator Guide (`docs/USER_GUIDE.md`)](./docs/USER_GUIDE.md):** Operating profiles (tarpit vs. stealth vs. strict auth), decoy & lure surfaces (MCP, LLMJacking, S3 SigV4, Kubernetes API, async export jobs), BYO real honey credentials, `mint-canary` offline tripwires, MITRE ATT&CK/Engage telemetry, and troubleshooting.
+* **[SIEM & Webhook Integration Recipes (`docs/SETUP.md`)](./docs/SETUP.md):** Copy-paste configs for Slack, Discord, PagerDuty, Splunk HEC, Microsoft Sentinel, AWS Security Lake (OCSF), Elastic, MISP/OpenCTI (STIX 2.1), CloudTrail Canary Watchlists, and Cloudflare WAF IP lists.
 
 ---
 
@@ -108,9 +107,11 @@ node src/cli.ts test-alert --format slack        # Preview or send a test alert 
 node scripts/demo-attack.ts http://localhost:8787 # Simulate an automated agent loop
 ```
 
-## Contributing & Overview Deck
-* **Want to contribute?** See [CONTRIBUTING.md](./CONTRIBUTING.md) for the codebase map and enhancement ideas (Vercel/Fastly adapters, Cloudflare KV/DO state, Terraform/K8s decoys, CrowdSec feeds).
-* **Overview PDF:** [docs/TokenMire-Deck.pdf](./docs/TokenMire-Deck.pdf) (source: [docs/tokenmire-deck.html](./docs/tokenmire-deck.html))
+## Contributing, Red-Team Decks & Video
+* **Want to contribute?** See [CONTRIBUTING.md](./CONTRIBUTING.md) for the codebase map and enhancement ideas (Vercel/Fastly adapters, Durable Object centralized dashboard, CrowdSec feeds).
+* **Red-Team Summary PDF (v1.2.0, 7 Rounds):** [TokenMire-RedTeam-Deck.pdf](https://github.com/jmckinley/tokenmire/releases/download/v1.2.0/TokenMire-RedTeam-Deck.pdf)
+* **Live Attack Case Study PDF:** [TokenMire-Live-Attack-Deck.pdf](https://github.com/jmckinley/tokenmire/releases/download/v1.2.0/TokenMire-Live-Attack-Deck.pdf)
+* **3-Min Narrated Video Walkthrough:** [TokenMire-RedTeam-Deck.mp4](https://github.com/jmckinley/tokenmire/releases/download/v1.2.0/TokenMire-RedTeam-Deck.mp4)
 * **Landing Page:** https://jmckinley.github.io/tokenmire/
 
 ---
