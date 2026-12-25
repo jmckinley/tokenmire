@@ -32,6 +32,7 @@
     "test:standards": "node --test tests/standards-conformance.test.ts",
     "test:coverage": "node --test --experimental-test-coverage --test-coverage-lines=90 --test-coverage-functions=90 tests/*.test.ts",
     "verify": "node scripts/verify-all.ts",
+    "verify:workerd": "node scripts/verify-workerd.ts",
     "typecheck": "npx -y -p typescript tsc --noEmit",
     "cf:dev": "npx wrangler dev",
     "cf:deploy": "npx wrangler deploy"

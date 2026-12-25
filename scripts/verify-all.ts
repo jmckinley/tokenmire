@@ -53,6 +53,7 @@ try {
     'tests/v1-2-phase5-mitre-jobs.test.ts',
     'tests/v1-3-durable-state.test.ts',
     'tests/v1-3-real-client-interop.test.ts',
+    'tests/v1-3-siem-e2e.test.ts',
   ]);
 
   runStep('CLI Init (Non-Interactive)', 'node', [

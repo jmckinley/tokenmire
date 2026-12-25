@@ -156,8 +156,12 @@ export function buildSafeUpstreamUrl(incoming: URL, upstreamOrigin: string): URL
   return resolved;
 }
 
-/** Header telling feed consumers which scope they received when TARPIT_DO is bound. */
-export const STATE_SCOPE_HEADER = 'X-TokenMire-State';
+/**
+ * Header telling feed consumers which scope they received when TARPIT_DO is bound. Deliberately NOT exported:
+ * workerd treats every named export of the main module as an entrypoint and refuses to start if one is not a
+ * function, class or handler object (scripts/verify-workerd.ts guards this).
+ */
+const STATE_SCOPE_HEADER = 'X-TokenMire-State';
 
 function withStateScope(res: Response, scope: 'global' | 'local'): Response {
   const out = new Response(res.body, res);

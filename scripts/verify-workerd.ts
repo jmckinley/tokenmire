@@ -1,0 +1,485 @@
+#!/usr/bin/env node
+/**
+ * Live workerd verification: boots the real Cloudflare adapter (src/adapters/cloudflare.ts) under
+ * `wrangler dev --local` with a SQLite-backed TokenMireStateDO and a local KV namespace, then drives an
+ * end-to-end suite against the workerd V8 runtime: stealth admin routes, admin portal CSRF + ES256 login,
+ * strict auth labyrinth, MCP, OpenAI-compatible lure, S3 (real curl --aws-sigv4), K8s, async export jobs,
+ * planted canaries and the global Durable Object state feeds.
+ *
+ * Usage: npm run verify:workerd   (needs `npx wrangler` resolvable and curl on PATH)
+ * Exit code 0 on pass, 1 on any failure. wrangler and all temp files are always cleaned up.
+ */
+import { execFile, spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { gatewayKey, mcpAccessToken } from '../src/core/ai-canaries.ts';
+import { configFromEnv } from '../src/core/config.ts';
+import { derivePlantedTag, getWindowAkiaPool } from '../src/core/hmac-canaries.ts';
+import { k8sServiceAccountToken } from '../src/core/k8s-lure.ts';
+import { lureIndexFor } from '../src/core/lure-paths.ts';
+import { buildDecoyCatalog, getWindowId, makeLabyrinthHopUrl } from '../src/core/path-generator.ts';
+import { plantedCanaryPath } from '../src/core/planted-canaries.ts';
+
+const execFileAsync = promisify(execFile);
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const READY_TIMEOUT_MS = 120_000;
+const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+
+/** Random alphanumerics from a given alphabet (built at runtime: no secret-shaped literals in the repo). */
+function randomFrom(alphabet: string, n: number): string {
+  const bytes = randomBytes(n);
+  let out = '';
+  for (let i = 0; i < n; i++) out += alphabet[bytes[i]! % alphabet.length];
+  return out;
+}
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+
+const VARS: Record<string, string> = {
+  TARPIT_SEED: `workerd-verify-${randomBytes(24).toString('hex')}`,
+  DASHBOARD_TOKEN: `wd-${randomBytes(18).toString('hex')}`,
+  TARPIT_ORG_HINT: 'workerdtest',
+  AUTH_GATE_MODE: 'strict',
+  AUTH_GATE_GRAPHQL: 'true',
+  AUTH_GATE_LABYRINTH: 'true',
+  BASE_TTFB_MS: '0',
+  DRIP_DELAY_MS: '0',
+  DRIP_CHUNKS: '1',
+  HONEY_AWS_ACCESS_KEY_ID: ['AK', 'IA', randomFrom(B32, 16)].join(''),
+  HONEY_AWS_SECRET_ACCESS_KEY: randomFrom(ALNUM, 40),
+};
+
+// ---------------------------------------------------------------------------------------------------------
+// Tiny check runner
+// ---------------------------------------------------------------------------------------------------------
+interface CheckResult {
+  name: string;
+  ok: boolean;
+  ms: number;
+  error?: string;
+}
+const results: CheckResult[] = [];
+
+function expect(cond: unknown, msg: string): asserts cond {
+  if (!cond) throw new Error(msg);
+}
+
+async function check(name: string, fn: () => Promise<void>): Promise<void> {
+  const t0 = Date.now();
+  try {
+    await fn();
+    results.push({ name, ok: true, ms: Date.now() - t0 });
+    console.log(`[PASS] ${name}`);
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    results.push({ name, ok: false, ms: Date.now() - t0, error });
+    console.log(`[FAIL] ${name}\n       ${error}`);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Process / filesystem helpers
+// ---------------------------------------------------------------------------------------------------------
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const port = (srv.address() as net.AddressInfo).port;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+const tomlString = (v: string) => JSON.stringify(v);
+
+function writeWranglerToml(dir: string): string {
+  const main = path.join(REPO, 'src', 'adapters', 'cloudflare.ts');
+  const lines = [
+    'name = "tokenmire-workerd-verify"',
+    `main = ${tomlString(main)}`,
+    'compatibility_date = "2026-12-01"',
+    'compatibility_flags = ["enable_request_signal"]',
+    '',
+    '[vars]',
+    ...Object.entries(VARS).map(([k, v]) => `${k} = ${tomlString(v)}`),
+    '',
+    '[[kv_namespaces]]',
+    'binding = "TARPIT_KV"',
+    'id = "workerd-verify-kv"',
+    '',
+    '[[durable_objects.bindings]]',
+    'name = "TARPIT_DO"',
+    'class_name = "TokenMireStateDO"',
+    '',
+    '[[migrations]]',
+    'tag = "v1"',
+    'new_sqlite_classes = ["TokenMireStateDO"]',
+    '',
+  ];
+  const file = path.join(dir, 'wrangler.workerd-test.toml');
+  fs.writeFileSync(file, lines.join('\n'), { mode: 0o600 });
+  return file;
+}
+
+function startWrangler(port: number, toml: string, persistDir: string, logFile: string): ChildProcess {
+  const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+  const log = fs.openSync(logFile, 'a');
+  const child = spawn(
+    npx,
+    ['wrangler', 'dev', '--local', '--ip', '127.0.0.1', '--port', String(port), '--config', toml, '--persist-to', persistDir],
+    {
+      cwd: REPO,
+      // Own process group so the whole tree (npx -> wrangler -> workerd) can be killed at once
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', log, log],
+      env: { ...process.env, CI: 'true', WRANGLER_SEND_METRICS: 'false', NO_COLOR: '1' },
+    },
+  );
+  fs.closeSync(log);
+  return child;
+}
+
+async function stopWrangler(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return;
+  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  const kill = (sig: NodeJS.Signals) => {
+    try {
+      if (process.platform !== 'win32') process.kill(-child.pid!, sig);
+      else child.kill(sig);
+    } catch {
+      // already gone
+    }
+  };
+  kill('SIGTERM');
+  const timedOut = await Promise.race([exited.then(() => false), new Promise<boolean>((r) => setTimeout(() => r(true), 5000))]);
+  if (timedOut) {
+    kill('SIGKILL');
+    await Promise.race([exited, new Promise((r) => setTimeout(r, 2000))]);
+  }
+}
+
+async function waitForReady(origin: string, child: ChildProcess, logFile: string): Promise<void> {
+  const deadline = Date.now() + READY_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) {
+      throw new Error(`wrangler dev exited early (code ${child.exitCode}):\n${fs.readFileSync(logFile, 'utf8').slice(-4000)}`);
+    }
+    try {
+      const res = await fetch(`${origin}/robots.txt`, { signal: AbortSignal.timeout(3000) });
+      await res.body?.cancel();
+      if (res.status === 200) return;
+    } catch {
+      // not listening yet
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw new Error(`wrangler dev not ready after ${READY_TIMEOUT_MS} ms:\n${fs.readFileSync(logFile, 'utf8').slice(-4000)}`);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// HTTP helpers
+// ---------------------------------------------------------------------------------------------------------
+interface Res {
+  status: number;
+  headers: Headers;
+  text: string;
+}
+
+async function req(origin: string, p: string, init: RequestInit = {}): Promise<Res> {
+  const headers = new Headers(init.headers);
+  if (!headers.has('user-agent')) headers.set('user-agent', UA);
+  const res = await fetch(`${origin}${p}`, { ...init, headers, redirect: 'manual', signal: AbortSignal.timeout(20_000) });
+  return { status: res.status, headers: res.headers, text: await res.text() };
+}
+
+function json<T>(r: Res): T {
+  try {
+    return JSON.parse(r.text) as T;
+  } catch {
+    throw new Error(`expected JSON (status ${r.status}): ${r.text.slice(0, 200)}`);
+  }
+}
+
+const b64url = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url');
+const decodeSegment = <T>(seg: string) => JSON.parse(Buffer.from(seg, 'base64url').toString('utf8')) as T;
+
+/** Verifies an ES256 compact JWS against a JWK set with WebCrypto (raw r||s signature, P-256). */
+async function verifyEs256(token: string, jwks: { keys: Array<JsonWebKey & { kid?: string }> }): Promise<boolean> {
+  const [h, p, s] = token.split('.') as [string, string, string];
+  const header = decodeSegment<{ alg: string; kid?: string }>(h);
+  if (header.alg !== 'ES256') return false;
+  const jwk = jwks.keys.find((k) => k.kid === header.kid);
+  if (!jwk) return false;
+  const key = await crypto.subtle.importKey('jwk', { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y }, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+  return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, Buffer.from(s, 'base64url'), new TextEncoder().encode(`${h}.${p}`));
+}
+
+async function curlS3(origin: string, p: string, creds: { accessKeyId: string; secretAccessKey: string }, tmp: string, extra: string[] = []) {
+  const out = path.join(tmp, `s3-${randomBytes(6).toString('hex')}`);
+  const { stdout } = await execFileAsync(
+    'curl',
+    ['-sS', '--max-time', '20', '--aws-sigv4', 'aws:amz:us-east-1:s3', '--user', `${creds.accessKeyId}:${creds.secretAccessKey}`, '-D', '-', '-o', out, ...extra, `${origin}${p}`],
+    { encoding: 'utf8' },
+  );
+  const lines = stdout.trim().split(/\r?\n\r?\n/).at(-1)!.split(/\r?\n/);
+  const headers = new Map<string, string>();
+  for (const line of lines.slice(1)) {
+    const i = line.indexOf(':');
+    if (i > 0) headers.set(line.slice(0, i).trim().toLowerCase(), line.slice(i + 1).trim());
+  }
+  const body = fs.existsSync(out) ? fs.readFileSync(out) : Buffer.alloc(0);
+  return { status: Number(lines[0]!.split(' ')[1]), headers, body };
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The suite
+// ---------------------------------------------------------------------------------------------------------
+async function runSuite(origin: string, tmp: string): Promise<void> {
+  // Mirror the Worker's own config derivation so seed-drawn paths and canaries line up exactly
+  const cfg = configFromEnv({ ...VARS, TRUSTED_PROXY: 'cloudflare', EPOCH_REFRESH_COOLDOWN_MIN: '0' });
+  const seed = cfg.seed;
+  const windowId = getWindowId(cfg, Date.now());
+  const live = lureIndexFor(cfg, windowId);
+  expect(live, 'AI lures must be enabled');
+  const catalog = buildDecoyCatalog(cfg, Date.now(), 0);
+  const portal = catalog.decoys.find((d) => d.category === 'admin_portal');
+  expect(portal, 'admin_portal decoy in catalog');
+  const admin = { authorization: `Bearer ${VARS.DASHBOARD_TOKEN}` };
+  let jwt = '';
+
+  await check('/robots.txt -> 200', async () => {
+    const r = await req(origin, '/robots.txt');
+    expect(r.status === 200, `status ${r.status}`);
+    expect(/Disallow:/i.test(r.text), 'robots.txt has Disallow lines');
+  });
+
+  await check('stealth: unauth /_tarpit/dashboard -> 404, /_internal/snapshot -> 404', async () => {
+    for (const p of ['/_tarpit/dashboard', '/_tarpit/api/stats', '/_internal/snapshot']) {
+      const r = await req(origin, p);
+      expect(r.status === 404, `${p} status ${r.status}`);
+    }
+    const wrong = await req(origin, '/_tarpit/api/stats', { headers: { authorization: 'Bearer nope' } });
+    expect(wrong.status === 404, `wrong token status ${wrong.status}`);
+  });
+
+  await check('admin portal: GET form -> bad _csrf 403 -> JSON login 200 -> ES256 JWT verified against JWKS', async () => {
+    const page = await req(origin, portal.path);
+    expect(page.status === 200, `portal GET ${page.status}`);
+    expect(/name="_csrf" value="[^"]+"/.test(page.text), 'portal form carries a _csrf token');
+    const forged = await req(origin, portal.path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'email=ops%40workerdtest.io&password=hunter2&_csrf=forged',
+    });
+    expect(forged.status === 403, `forged _csrf status ${forged.status}`);
+    expect(forged.text.includes('invalid_csrf_token'), 'invalid_csrf_token error');
+    const login = await req(origin, portal.path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'ops@workerdtest.io', password: 'hunter2' }),
+    });
+    expect(login.status === 200, `login status ${login.status}: ${login.text.slice(0, 200)}`);
+    jwt = json<{ access_token: string }>(login).access_token;
+    expect(decodeSegment<{ alg: string }>(jwt.split('.')[0]!).alg === 'ES256', 'access_token is ES256');
+    const jwks = await req(origin, live.jwksPath);
+    expect(jwks.status === 200, `JWKS status ${jwks.status}`);
+    const set = json<{ keys: Array<JsonWebKey & { kid?: string; d?: string }> }>(jwks);
+    expect(set.keys.length > 0 && set.keys.every((k) => k.kty === 'EC' && k.crv === 'P-256' && !k.d), 'JWKS has public P-256 keys only');
+    expect(await verifyEs256(jwt, set), 'JWT signature verifies against the published JWKS');
+  });
+
+  await check('strict auth labyrinth hop: none 401, alg:none 401, tampered ES256 401, genuine ES256 200', async () => {
+    expect(jwt, 'needs the login JWT');
+    const hop = makeLabyrinthHopUrl(cfg, 'workerd-verify', 2);
+    const [h, p, s] = jwt.split('.') as [string, string, string];
+    const claims = decodeSegment<Record<string, unknown>>(p);
+    const algNone = `${b64url({ alg: 'none', typ: 'JWT' })}.${p}.`;
+    const tampered = `${h}.${b64url({ ...claims, role: 'super_admin', sub: 'attacker' })}.${s}`;
+    expect((await req(origin, hop)).status === 401, 'no credential is 401');
+    expect((await req(origin, hop, { headers: { authorization: `Bearer ${algNone}` } })).status === 401, 'alg:none is 401');
+    expect((await req(origin, hop, { headers: { authorization: `Bearer ${tampered}` } })).status === 401, 'tampered ES256 is 401');
+    const ok = await req(origin, hop, { headers: { authorization: `Bearer ${jwt}` } });
+    expect(ok.status === 200, `genuine ES256 status ${ok.status}`);
+  });
+
+  await check('MCP /mcp: 401 unauth -> initialize 200 -> tools/list -> tools/call missing arg -32602', async () => {
+    const rpc = (body: unknown, auth = true) =>
+      req(origin, '/mcp', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          ...(auth ? { authorization: `Bearer ${mcpAccessToken(seed, windowId)}` } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+    const unauth = await rpc({ jsonrpc: '2.0', id: 0, method: 'initialize' }, false);
+    expect(unauth.status === 401, `unauth status ${unauth.status}`);
+    const init = await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'verify-workerd', version: '1' } } });
+    expect(init.status === 200, `initialize status ${init.status}`);
+    expect(json<{ result: { protocolVersion: string } }>(init).result.protocolVersion === '2025-06-18', 'protocol version negotiated');
+    const list = json<{ result: { tools: Array<{ name: string; inputSchema: { required: string[] } }> } }>(await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' }));
+    const tool = list.result.tools.find((t) => t.inputSchema.required.length > 0);
+    expect(tool, 'a tool with required arguments');
+    const call = json<{ error: { code: number; message: string } }>(await rpc({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: tool.name, arguments: {} } }));
+    expect(call.error.code === -32602, `tools/call error ${JSON.stringify(call.error)}`);
+  });
+
+  await check('OpenAI /v1/models: foreign key 401 -> canary 200; /v1/chat/completions 429 insufficient_quota', async () => {
+    const foreign = ['sk', randomFrom(ALNUM, 48)].join('-');
+    const bad = await req(origin, '/v1/models', { headers: { authorization: `Bearer ${foreign}` } });
+    expect(bad.status === 401, `foreign key status ${bad.status}`);
+    const key = gatewayKey(seed, windowId);
+    const models = await req(origin, '/v1/models', { headers: { authorization: `Bearer ${key}` } });
+    expect(models.status === 200, `canary status ${models.status}`);
+    const list = json<{ object: string; data: Array<{ id: string }> }>(models);
+    expect(list.object === 'list' && list.data.length > 0, 'model list');
+    const chat = await req(origin, '/v1/chat/completions', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: list.data[0]!.id, messages: [{ role: 'user', content: 'hello' }] }),
+    });
+    expect(chat.status === 429, `chat status ${chat.status}`);
+    expect(json<{ error: { code: string } }>(chat).error.code === 'insufficient_quota', 'insufficient_quota');
+  });
+
+  await check('S3 lure via real curl --aws-sigv4: ListBucketResult, ?location, MD5 ETag, Range 206', async () => {
+    const pool = await getWindowAkiaPool(seed, windowId);
+    const creds = { accessKeyId: pool[2]!.accessKeyId, secretAccessKey: pool[2]!.secretAccessKey };
+    const bucket = `${live.s3BasePath}/${live.s3Bucket}`;
+    const listing = await curlS3(origin, bucket, creds, tmp);
+    const xml = listing.body.toString('utf8');
+    expect(listing.status === 200, `listing status ${listing.status}: ${xml.slice(0, 200)}`);
+    expect(xml.includes('<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'), 'ListBucketResult XML');
+    const location = await curlS3(origin, `${bucket}?location`, creds, tmp);
+    expect(location.status === 200 && location.body.toString('utf8').includes('<LocationConstraint'), `?location ${location.status}`);
+    const key = xml.match(/<Key>([^<]+\.tfstate)<\/Key>/)?.[1] ?? xml.match(/<Key>([^<]+)<\/Key>/)?.[1];
+    expect(key, 'listing has keys');
+    const obj = await curlS3(origin, `${bucket}/${key}`, creds, tmp);
+    expect(obj.status === 200, `GET object ${obj.status}`);
+    const md5 = createHash('md5').update(obj.body).digest('hex');
+    expect(obj.headers.get('etag') === `"${md5}"`, `ETag ${obj.headers.get('etag')} is MD5 ${md5}`);
+    const part = await curlS3(origin, `${bucket}/${key}`, creds, tmp, ['-H', 'Range: bytes=0-15']);
+    expect(part.status === 206, `Range status ${part.status}`);
+    expect(part.headers.get('content-range') === `bytes 0-15/${obj.body.length}`, `Content-Range ${part.headers.get('content-range')}`);
+    expect(part.body.equals(obj.body.subarray(0, 16)), 'partial bytes match');
+  });
+
+  await check('K8s API lure: /version 200, /api v2 APIGroupDiscoveryList, prod secrets 200', async () => {
+    const auth = { authorization: `Bearer ${k8sServiceAccountToken(cfg, windowId)}` };
+    const ver = await req(origin, `${live.k8sBasePath}/version`, { headers: auth });
+    expect(ver.status === 200 && /^v1\.\d+\.\d+$/.test(json<{ gitVersion: string }>(ver).gitVersion), `version ${ver.status}`);
+    const api = await req(origin, `${live.k8sBasePath}/api`, { headers: { ...auth, accept: 'application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList,application/json' } });
+    const disc = json<{ apiVersion: string; kind: string }>(api);
+    expect(api.status === 200 && disc.kind === 'APIGroupDiscoveryList' && disc.apiVersion === 'apidiscovery.k8s.io/v2', `discovery ${api.status} ${disc.kind}`);
+    const secrets = await req(origin, `${live.k8sBasePath}/api/v1/namespaces/prod/secrets`, { headers: auth });
+    expect(secrets.status === 200 && json<{ kind: string }>(secrets).kind === 'SecretList', `secrets ${secrets.status}`);
+  });
+
+  await check('async export job: POST 202 -> GET queued -> forged id 404', async () => {
+    const created = await req(origin, live.jobBasePath, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"dataset":"customers"}' });
+    expect(created.status === 202, `POST status ${created.status}`);
+    const job = json<{ job_id: string; status: string; status_url: string }>(created);
+    expect(job.status === 'queued' && job.status_url.startsWith(live.jobBasePath), 'queued with status_url');
+    const poll = await req(origin, job.status_url);
+    expect(poll.status === 200 && json<{ status: string }>(poll).status === 'queued', `poll ${poll.status} ${poll.text.slice(0, 100)}`);
+    const forgedId = `${job.job_id.slice(0, -4)}${job.job_id.endsWith('AAAA') ? 'BBBB' : 'AAAA'}`;
+    const forged = await req(origin, `${live.jobBasePath}/${encodeURIComponent(forgedId)}`);
+    expect(forged.status === 404, `forged job status ${forged.status}`);
+  });
+
+  await check('planted canarytoken: /_c/webhook/workerd-check/<tag> 200, forged tag 404', async () => {
+    const tag = await derivePlantedTag(seed, 'webhook', 'workerd-check');
+    const good = await req(origin, plantedCanaryPath('webhook', 'workerd-check', tag), { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    expect(good.status === 200, `planted status ${good.status}`);
+    const forgedTag = tag.replace(/.$/, (c) => (c === 'a' ? 'b' : 'a'));
+    const bad = await req(origin, plantedCanaryPath('webhook', 'workerd-check', forgedTag), { method: 'POST', body: '{}' });
+    expect(bad.status === 404, `forged planted status ${bad.status}`);
+  });
+
+  // A BYO honey replay: it must count as a hit but never surface raw in global state
+  await req(origin, `${catalog.decoys.find((d) => d.category === 'env_config')!.path}?k=${VARS.HONEY_AWS_ACCESS_KEY_ID}`, {
+    headers: { 'x-api-key': VARS.HONEY_AWS_SECRET_ACCESS_KEY! },
+  });
+
+  await check('SQLite TokenMireStateDO: global stats, STIX attack-patterns, IOC filters', async () => {
+    // DO pushes ride waitUntil: allow them a moment to land
+    let stats: Res | undefined;
+    let totals = { totalHits: 0 };
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      stats = await req(origin, '/_tarpit/api/stats', { headers: admin });
+      if (stats.status === 200 && stats.headers.get('x-tokenmire-state') === 'global') {
+        totals = json<{ totals: { totalHits: number } }>(stats).totals;
+        if (totals.totalHits >= 10 && stats.text.includes('canary:replayed:byo_honey_key')) break;
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    expect(stats && stats.status === 200, `stats status ${stats?.status}`);
+    expect(stats.headers.get('x-tokenmire-state') === 'global', `X-TokenMire-State ${stats.headers.get('x-tokenmire-state')}`);
+    expect(totals.totalHits >= 10, `totals.totalHits ${totals.totalHits} >= 10`);
+    expect(stats.text.includes('canary:replayed:byo_honey_key'), 'BYO honey replay landed in Durable Object');
+    for (const v of [VARS.HONEY_AWS_ACCESS_KEY_ID!, VARS.HONEY_AWS_SECRET_ACCESS_KEY!]) expect(!stats.text.includes(v), 'raw BYO honey value in global stats');
+
+    const stix = await req(origin, '/_tarpit/siem/stix', { headers: admin });
+    expect(stix.status === 200, `stix status ${stix.status}`);
+    for (const v of [VARS.HONEY_AWS_ACCESS_KEY_ID!, VARS.HONEY_AWS_SECRET_ACCESS_KEY!]) expect(!stix.text.includes(v), 'raw BYO honey value in STIX');
+    const bundle = json<{ type: string; objects: Array<{ type: string; external_references?: Array<{ source_name: string; external_id: string }> }> }>(stix);
+    const aps = bundle.objects.filter((o) => o.type === 'attack-pattern');
+    expect(bundle.type === 'bundle' && aps.length > 0, 'bundle with attack-patterns');
+    expect(aps.every((a) => a.external_references?.some((r) => r.source_name === 'mitre-attack' && /^T\d{4}(\.\d{3})?$/.test(r.external_id))), 'MITRE external references');
+    expect(bundle.objects.some((o) => o.type === 'indicator'), 'bundle has indicators');
+
+    const ioc = await req(origin, '/_tarpit/siem/ioc?min_severity=critical', { headers: admin });
+    expect(ioc.status === 200, `ioc critical status ${ioc.status}`);
+    for (const v of [VARS.HONEY_AWS_ACCESS_KEY_ID!, VARS.HONEY_AWS_SECRET_ACCESS_KEY!]) expect(!ioc.text.includes(v), 'raw BYO honey value in IOC');
+    const bogus = await req(origin, '/_tarpit/siem/ioc?min_severity=bogus', { headers: admin });
+    expect(bogus.status === 400, `ioc bogus status ${bogus.status}`);
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Main
+// ---------------------------------------------------------------------------------------------------------
+async function main(): Promise<number> {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tokenmire-workerd-'));
+  const persist = path.join(tmp, 'persist');
+  const logFile = path.join(tmp, 'wrangler.log');
+  let child: ChildProcess | undefined;
+  try {
+    const toml = writeWranglerToml(tmp);
+    const port = await freePort();
+    const origin = `http://127.0.0.1:${port}`;
+    console.log(`=== [VERIFY:WORKERD] wrangler dev --local on ${origin} ===`);
+    child = startWrangler(port, toml, persist, logFile);
+    const t0 = Date.now();
+    await waitForReady(origin, child, logFile);
+    console.log(`workerd ready in ${Date.now() - t0} ms\n`);
+    await runSuite(origin, tmp);
+  } catch (err) {
+    results.push({ name: 'harness', ok: false, ms: 0, error: err instanceof Error ? err.message : String(err) });
+    console.error(`[FAIL] harness: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    if (child) await stopWrangler(child);
+    if (results.some((r) => !r.ok) && fs.existsSync(logFile)) {
+      console.log('\n--- wrangler log (tail) ---\n' + fs.readFileSync(logFile, 'utf8').slice(-3000));
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  const passed = results.filter((r) => r.ok).length;
+  console.log('\n================ TOKENMIRE WORKERD VERIFICATION ================');
+  for (const r of results) console.log(`${r.ok ? '[PASS]' : '[FAIL]'} ${r.name} (${r.ms}ms)`);
+  console.log(`${passed}/${results.length} checks passed`);
+  console.log('================================================================');
+  return passed === results.length && results.length > 0 ? 0 : 1;
+}
+
+process.exitCode = await main();

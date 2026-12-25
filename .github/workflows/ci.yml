@@ -24,3 +24,16 @@ jobs:
           node src/cli.ts init --non-interactive --org ci --proxy cloudflare --out /tmp/ci.env
           node src/cli.ts doctor --env /tmp/ci.env
           rm -f /tmp/ci.env
+
+  verify-workerd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install wrangler (not saved to package.json)
+        run: npm install --no-save --no-package-lock wrangler@4
+      - name: Live workerd end-to-end verification (wrangler dev --local, SQLite Durable Object, KV)
+        run: npm run verify:workerd
