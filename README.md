@@ -111,11 +111,12 @@ node scripts/soak-report.ts https://your-host.example # One-shot summary of a li
 
 `npm run verify:workerd` needs `npx wrangler` and `curl` on your PATH. It starts the Worker locally with a KV namespace and a SQLite-backed `TokenMireStateDO`, so it catches runtime differences that the Node test suite cannot. `scripts/soak-report.ts` reads `DASHBOARD_TOKEN` from the environment (or `--token`), sends it only as a Bearer header, and prints top IPs, severities, canary replays and MITRE techniques. Add `--json` for machine-readable output.
 
-## Contributing, Red-Team Decks & Video
+## Contributing, Red-Team Decks & Videos
 * **Want to contribute?** See [CONTRIBUTING.md](./CONTRIBUTING.md) for the codebase map and enhancement ideas (Vercel/Fastly adapters, Durable Object centralized dashboard, CrowdSec feeds).
+* **Live Attack Walkthrough Video (v1.3.0, 5 Scenarios, 1080p):** [TokenMire-Live-Demo.mp4](https://github.com/jmckinley/tokenmire/releases/download/v1.3.0/TokenMire-Live-Demo.mp4)
 * **Red-Team Summary PDF (v1.2.0, 7 Rounds):** [TokenMire-RedTeam-Deck.pdf](https://github.com/jmckinley/tokenmire/releases/download/v1.2.0/TokenMire-RedTeam-Deck.pdf)
 * **Live Attack Case Study PDF:** [TokenMire-Live-Attack-Deck.pdf](https://github.com/jmckinley/tokenmire/releases/download/v1.2.0/TokenMire-Live-Attack-Deck.pdf)
-* **3-Min Narrated Video Walkthrough:** [TokenMire-RedTeam-Deck.mp4](https://github.com/jmckinley/tokenmire/releases/download/v1.2.0/TokenMire-RedTeam-Deck.mp4)
+* **3-Min Red-Team Narrated Video:** [TokenMire-RedTeam-Deck.mp4](https://github.com/jmckinley/tokenmire/releases/download/v1.2.0/TokenMire-RedTeam-Deck.mp4)
 * **Landing Page:** https://jmckinley.github.io/tokenmire/
 
 ---
