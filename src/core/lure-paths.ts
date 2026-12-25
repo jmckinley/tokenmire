@@ -23,10 +23,82 @@ export interface LureIndex {
   authorizePath: string;
   userinfoPath: string;
   aiConfigPaths: string[];
+  /** MinIO / Ceph-style S3-compatible endpoint base (path-style: <base>/<bucket>/<key>). Never bare /s3. */
+  s3BasePath: string;
+  /** The one bucket served under s3BasePath. */
+  s3Bucket: string;
+  /** Rancher / Teleport-style proxied Kubernetes API base (kubectl appends /api, /version, ...). Never bare /k8s. */
+  k8sBasePath: string;
+  /** Async export job API base (POST to queue, GET <base>/<job_id> to poll). Never bare /jobs. */
+  jobBasePath: string;
 }
+
+/** Prefix-matched lures (S3, Kubernetes API, async export jobs), matched by prefix rather than exact path. */
+export interface InfraLurePaths {
+  s3BasePath: string;
+  s3Bucket: string;
+  k8sBasePath: string;
+  jobBasePath: string;
+}
+
+export type InfraLureKind = 's3' | 'k8s' | 'job';
 
 const LURE_CACHE = new Map<string, GeneratedDecoy[]>();
 const MAX_LURE_CACHE = 16;
+/**
+ * Infra lure paths keyed by the (cached) lure array they were built with. They are kept out of the array
+ * itself, so catalog.lures keeps exactly its 13 exact-path entries and byPath never sees a prefix lure.
+ */
+const INFRA_BY_LURES = new WeakMap<readonly GeneratedDecoy[], InfraLurePaths>();
+
+/** S3 bucket names: 3-63 chars of [a-z0-9-], no leading / trailing hyphen. */
+function bucketName(raw: string): string {
+  const cleaned = raw.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-{2,}/g, '-').replace(/^-+|-+$/g, '');
+  const cut = cleaned.slice(0, 63).replace(/-+$/, '');
+  return cut.length >= 3 ? cut : `${cut}-backups`;
+}
+
+/**
+ * S3, Kubernetes and export-job lure bases for one (seed, org hint, window), from their own RNGs so neither
+ * the catalog nor the 13 v2 lures move. Every template carries a seed-drawn segment: never a bare /s3, /k8s
+ * or /jobs.
+ */
+function buildInfraLurePaths(config: TarpitConfig, windowId: number): InfraLurePaths {
+  const rng = createRng(`lures:infra:v1:${config.seed}:w${windowId}`);
+  const env = pick(rng, ENVIRONMENTS);
+  const svc = pick(rng, SERVICES);
+  const sep = pick(rng, SEPARATORS);
+  const org = getOrgPrefix(rng, config.organizationHint);
+  const s3BasePath = pick(rng, [
+    `/${org}-objects/${env}`,
+    `/storage/${env}${sep}${svc}`,
+    `/internal/minio/${env}`,
+    `/${svc}/object-store`,
+    `/${env}/s3-gateway/${svc}`,
+  ]);
+  const s3Bucket = bucketName(pick(rng, [`${org}-${env}-backups`, `${org}-db-snapshots`, `${env}-${svc}-backups`]));
+  const clusterTag = keyedTag(config.seed, `k8s-cluster:w${windowId}`, 5);
+  const k8sBasePath = pick(rng, [
+    `/k8s/clusters/c-m-${clusterTag}`,
+    `/${env}/kube-api/${svc}`,
+    `/internal/k8s/${env}${sep}${svc}`,
+    `/${org}/kubernetes/${env}`,
+    `/teleport/kube/${org}-${env}`,
+  ]);
+  // Own RNG so adding the job lure moved neither the S3 nor the Kubernetes paths
+  const jobRng = createRng(`lures:jobs:v1:${config.seed}:w${windowId}`);
+  const jobSvc = pick(jobRng, SERVICES);
+  const jobEnv = pick(jobRng, ENVIRONMENTS);
+  const jobVer = pick(jobRng, API_VERSIONS);
+  const jobBasePath = pick(jobRng, [
+    `/${jobSvc}/exports/jobs`,
+    `/api/${jobVer}/${jobSvc}/export-jobs`,
+    `/internal/${jobSvc}/exports/jobs`,
+    `/${jobEnv}/reports/export-jobs`,
+    `/${org}-data/${jobEnv}/export-jobs`,
+  ]);
+  return { s3BasePath, s3Bucket, k8sBasePath, jobBasePath };
+}
 
 const AI_CONFIG_FILES: ReadonlyArray<{ template: string; basenames: readonly string[] }> = [
   { template: 'ai-mcp-json', basenames: ['.mcp.json', 'mcp.json', '.cursor/mcp.json'] },
@@ -107,6 +179,7 @@ export function buildLures(config: TarpitConfig, windowId: number): GeneratedDec
     if (oldest !== undefined) LURE_CACHE.delete(oldest);
   }
   LURE_CACHE.set(cacheKey, out);
+  INFRA_BY_LURES.set(out, buildInfraLurePaths(config, windowId));
   return out;
 }
 
@@ -115,7 +188,8 @@ function indexLures(lures: readonly GeneratedDecoy[]): LureIndex | null {
   const mcpPath = byTemplate('mcp-endpoint');
   const models = byTemplate('llm-models');
   const discoveryPath = byTemplate('oidc-config');
-  if (!mcpPath || !models || !discoveryPath) return null;
+  const infra = INFRA_BY_LURES.get(lures);
+  if (!mcpPath || !models || !discoveryPath || !infra) return null;
   return {
     mcpPath,
     llmBase: models.slice(0, -'/v1/models'.length),
@@ -126,6 +200,7 @@ function indexLures(lures: readonly GeneratedDecoy[]): LureIndex | null {
     authorizePath: byTemplate('oidc-authorize')!,
     userinfoPath: byTemplate('oidc-userinfo')!,
     aiConfigPaths: lures.filter((l) => l.category === 'ai_config').map((l) => l.path),
+    ...infra,
   };
 }
 
@@ -137,6 +212,14 @@ export function lureIndex(catalog: DecoyCatalog): LureIndex | null {
 /** Lure index straight from config + window (breadcrumb generators use this; no catalog needed). */
 export function lureIndexFor(config: TarpitConfig, windowId: number, force = false): LureIndex | null {
   return config.enableAiLures === false && !force ? null : indexLures(buildLures(config, windowId));
+}
+
+/** The infra lure an exact or sub-path belongs to (case-sensitive: S3 keys are), or null. */
+export function matchInfraPrefix(pathname: string, index: LureIndex): { kind: InfraLureKind; base: string; subPath: string } | null {
+  for (const [kind, base] of [['s3', index.s3BasePath], ['k8s', index.k8sBasePath], ['job', index.jobBasePath]] as const) {
+    if (pathname === base || pathname.startsWith(`${base}/`)) return { kind, base, subPath: pathname.slice(base.length) || '/' };
+  }
+  return null;
 }
 
 /** True when this engine may claim the fixed ROOT_LURE_PATHS. */

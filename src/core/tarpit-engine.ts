@@ -3,7 +3,19 @@ import { buildRobotsTxt, generateDecoyPayload, parsePageDepth } from './decoy-re
 import type { DecoyPayload } from './decoy-responses.ts';
 import { getOidcSigningKey, getOrGenerateWindowKeys, signEs256, verifyOidcJwt } from './crypto-keys.ts';
 import { hasLlmKeyMarker, isStatelessCanaryShape, STATELESS_CANARY_TYPES, statelessLlmCanaries } from './ai-canaries.ts';
-import { claimsRootLures, matchRootLure } from './lure-paths.ts';
+import { claimsRootLures, lureIndexFor, matchInfraPrefix, matchRootLure } from './lure-paths.ts';
+import type { InfraLureKind, LureIndex } from './lure-paths.ts';
+import { buildJobLureResponse } from './job-lure.ts';
+import { classifyMitre } from './mitre.ts';
+import { buildS3LureResponse, buildS3Objects, verifyAwsSigV4 } from './s3-lure.ts';
+import type { SigV4SecretLookup } from './s3-lure.ts';
+import { buildK8sLureResponse, isK8sServiceAccountTokenShape, k8sWindowStartMs, verifyK8sServiceAccountToken } from './k8s-lure.ts';
+import { getWindowAkiaPool, verifyStatelessAkia } from './hmac-canaries.ts';
+import { decodeBasicAuth, detectHoneyReplays, honeyCredentials, overlapsHoneyValue, scrubHoneyValues } from './honey-credentials.ts';
+import type { HoneyCredentialSet } from './honey-credentials.ts';
+import { buildPlantedResponse, parsePlantedPath, verifyPlantedPath } from './planted-canaries.ts';
+import type { PlantedPathMatch } from './planted-canaries.ts';
+import type { HmacAkiaPoolEntry } from './hmac-canaries.ts';
 import { safeOrigin } from './lure-context.ts';
 import { maskKey } from './llm-lure.ts';
 import type { OidcPublicJwk, OidcSigningKey } from './crypto-keys.ts';
@@ -21,12 +33,14 @@ import {
   extractReplayCandidates,
 } from './signals.ts';
 import type {
+  AlertSeverity,
   CanaryArtifact,
   CanaryType,
   DecoyCatalog,
   DecoyCategory,
   GeneratedDecoy,
   KvNamespaceLike,
+  ClientFingerprint,
   TarpitConfig,
   TarpitEvent,
 } from './types.ts';
@@ -236,6 +250,58 @@ export function isAuthGatedHop(config: TarpitConfig, url: URL): boolean {
   return segmented.includes('/secrets/') || segmented.includes('/credentials/');
 }
 
+/**
+ * True when GraphQL execution requires a credential: AUTH_GATE_GRAPHQL 'true', or 'auto' while
+ * authGateMode is 'strict' or tarpitMode is 'stealth'. Default 'false' keeps GraphQL open.
+ */
+export function isGraphqlAuthGated(config: TarpitConfig): boolean {
+  const mode = config.authGateGraphql ?? 'false';
+  if (mode === 'true') return true;
+  if (mode === 'auto') return config.authGateMode === 'strict' || config.tarpitMode === 'stealth';
+  return false;
+}
+
+/**
+ * Exact credential values a request presents, deduplicated, in a fixed priority order: the token after an
+ * auth scheme (or the raw value) of each non-cookie auth header, then the credential query parameters, then
+ * each cookie value. Cookies come last because a client can send any number of them. Strict mode only
+ * accepts a canary found here verbatim, so a known value buried inside some other string (or a jti inside a
+ * forged JWT) unlocks nothing.
+ */
+function presentedCredentialList(request: Request, url: URL): string[] {
+  const out = new Set<string>();
+  const add = (v: string | null | undefined) => {
+    const t = v?.trim();
+    if (t) out.add(t.slice(0, 4096));
+  };
+  for (const name of AUTH_HEADER_NAMES) {
+    if (name === 'cookie') continue;
+    const raw = request.headers.get(name)?.slice(0, 4200).trim();
+    if (!raw) continue;
+    const scheme = /^(?:Bearer|Token)\s+(\S+)$/i.exec(raw);
+    add(scheme ? scheme[1] : raw);
+  }
+  for (const param of AUTH_QUERY_PARAMS) add(url.searchParams.get(param));
+  const cookie = request.headers.get('cookie')?.slice(0, 4200).trim();
+  if (cookie) {
+    for (const pair of cookie.split(';')) {
+      const eq = pair.indexOf('=');
+      if (eq > 0) add(pair.slice(eq + 1));
+    }
+  }
+  return [...out];
+}
+
+function buildGraphqlUnauthorizedPayload(): DecoyPayload {
+  return {
+    status: 401,
+    contentType: 'application/json; charset=utf-8',
+    cacheControl: 'no-store',
+    headers: { 'WWW-Authenticate': 'Bearer realm="graphql"' },
+    body: JSON.stringify({ errors: [{ message: 'Authentication required', extensions: { code: 'UNAUTHENTICATED' } }] }),
+  };
+}
+
 function buildUnauthorizedPayload(): DecoyPayload {
   return {
     status: 401,
@@ -246,9 +312,37 @@ function buildUnauthorizedPayload(): DecoyPayload {
   };
 }
 
+// No per-request cap on AKIA candidates: once a window's pool is cached each check is one Map probe, far
+// cheaper than the regex scan that produced the candidates, and a cap would let junk ids hide a real one.
+const AKIA_ID_RE = /^AKIA[A-Z2-7]{16}$/;
+/**
+ * Rotation windows (current plus this many back) in which a replayed kubeconfig service-account token still
+ * fires. Wider than the lure's own auth overlap: a stolen kubeconfig replayed days later is still ours.
+ */
+const K8S_REPLAY_WINDOWS_BACK = 7;
+
+/** Cheap substring-gate text (query, body, bounded auth headers) checked before any candidate regex scan. */
+function replayGateHaystack(request: Request, url: URL, bodyText: string): string {
+  let haystack = `${url.search}\n${bodyText}`;
+  for (const name of AUTH_HEADER_NAMES) {
+    const val = request.headers.get(name);
+    if (val) haystack += `\n${val.slice(0, 4096)}`;
+  }
+  return haystack;
+}
+
 const KV_CANARY_PREFIX = 'canary:sha256:';
 const KV_CANARY_TTL_SEC = 86_400;
+/** KV reads for scan candidates (body, query, header substrings) beyond the presented credentials. */
 const KV_MAX_LOOKUPS_PER_REQUEST = 8;
+/**
+ * KV reads reserved for presented credential values, in presentedCredentialList order, so scan padding can
+ * never evict a presented credential. Strict mode accepts a KV-backed canary only within this same prefix,
+ * so the issuing isolate (registry) and every other isolate (KV) judge the same values and agree.
+ */
+const KV_MAX_PRESENTED_LOOKUPS = 16;
+/** ES256-shaped presented values checked per request (a wrong kid is rejected before any crypto). */
+const MAX_ES256_VERIFICATIONS = 16;
 const KV_MAX_PUTS_PER_REQUEST = 16;
 const KV_MISS_CACHE_TTL_MS = 5_000;
 const KV_MISS_CACHE_MAX = 2000;
@@ -536,6 +630,8 @@ export class TarpitEngine {
   private lastEpochRefreshMs = 0;
   /** True when this engine may claim the fixed ROOT_LURE_PATHS (see claimsRootLures). */
   private readonly claimRootLures: boolean;
+  /** BYO honey credentials (G1), normalised once. */
+  private readonly honey: HoneyCredentialSet;
 
   constructor(
     config: TarpitConfig,
@@ -553,6 +649,7 @@ export class TarpitEngine {
   ) {
     this.config = config;
     this.claimRootLures = claimsRootLures(config, options?.standalone === true);
+    this.honey = honeyCredentials(config);
     this.sessionAlerts = new SessionAndAlertManager({ fetchFn: options?.fetchFn });
     this.aiSynthesizer = new AiDecoySynthesizer({ fetchFn: options?.fetchFn });
     this.telemetry = new TelemetryStore(1000);
@@ -568,23 +665,57 @@ export class TarpitEngine {
    * using SHA-256 hashed keys (never sends plaintext user tokens to KV and supports full JWTs).
    */
   private async detectReplays(request: Request, url: URL, bodyText: string, nowMs: number): Promise<CanaryArtifact[]> {
-    const registered = this.canaryRegistry.detectReplay(request, url, bodyText);
-    // Runs before the KV early-return and with an empty registry: needs neither KV nor a prior issue here
-    const stateless = this.detectStatelessCanaries(request, url, bodyText, nowMs, registered);
-    const local = stateless.length > 0 ? [...registered, ...stateless] : registered;
-    const store = this.canaryStore;
-    if (local.length > 0 || !store || (!hasAuthCredentials(request, url) && !bodyText)) return local;
+    // One candidate scan per request, shared by every detector below, and only paid for when one needs it
+    let scanned: string[] | null = null;
+    const candidatesOf = (): string[] => (scanned ??= extractReplayCandidates(request, url, bodyText));
 
-    // Prioritise high-signal structured canary shapes (JWTs, provider tokens, passwords, recovery codes)
-    // before generic hex strings so padding cannot evict real canaries past KV_MAX_LOOKUPS_PER_REQUEST
-    const rawCandidates = extractReplayCandidates(request, url, bodyText).filter(
-      // Stateless-shaped keys are never persisted (and ours were matched above): a foreign one, which is
-      // exactly what key-checker traffic sends to the LLM lure, must not cost a KV read
-      (t) => !t.startsWith('AKIA') && !isStatelessCanaryShape(t) && !this.isKvMissCached(t, nowMs),
-    );
-    const structured = rawCandidates.filter((t) => !/^[0-9a-f]{16,64}$/i.test(t));
-    const hexLike = rawCandidates.filter((t) => /^[0-9a-f]{16,64}$/i.test(t));
-    const candidates = [...structured, ...hexLike].slice(0, KV_MAX_LOOKUPS_PER_REQUEST);
+    const registered = this.canaryRegistry.isEmpty ? [] : this.canaryRegistry.matchCandidates(candidatesOf());
+    // Runs before the KV lookup and with an empty registry: needs neither KV nor a prior issue here
+    const gateHaystack = replayGateHaystack(request, url, bodyText);
+    const stateless = this.detectStatelessCanaries(request, gateHaystack, candidatesOf, nowMs, registered);
+    // A stateless verdict outranks a registry entry for the same value (the kubeconfig token is also picked
+    // up from the decoy body as a generic JWT): the replay is reported once, with its precise type
+    const statelessValues = new Set(stateless.map((c) => c.value));
+    const known = stateless.length > 0 ? [...registered.filter((c) => !statelessValues.has(c.value)), ...stateless] : registered;
+    // HMAC AKIA pool check: also stateless (zero KV reads/writes), so a brand-new isolate recognises ours
+    const hmacAkia = await this.detectHmacAkia(gateHaystack, candidatesOf, nowMs, known);
+    const withAkia = hmacAkia.length > 0 ? [...known, ...hmacAkia] : known;
+    // BYO honey keys: config-derived, so stateless too. Artifacts carry a masked hint, never the raw value
+    const byo = this.detectByoHoney(request, gateHaystack, url, nowMs);
+    const local = byo.length > 0 ? [...withAkia, ...byo] : withAkia;
+    const store = this.canaryStore;
+    if (!store || (!hasAuthCredentials(request, url) && !bodyText)) return local;
+
+    const localValues = new Set(local.map((c) => c.value));
+    const honeyValues = new Set(this.honey.values);
+    // Stateless-shaped keys are never persisted (and ours were matched above): a foreign one, which is
+    // exactly what key-checker traffic sends to the LLM lure, must not cost a KV read
+    const eligible = (t: string) =>
+      t.length >= 8 &&
+      !localValues.has(t) &&
+      !honeyValues.has(t) &&
+      !t.startsWith('AKIA') &&
+      !isStatelessCanaryShape(t) &&
+      !this.isKvMissCached(t, nowMs);
+
+    // Tier 1: presented credential values (auth headers, credential query params, then cookies) that are
+    // canary-shaped, with their own budget so body / query padding can never evict them.
+    const scan = candidatesOf();
+    const scanSet = new Set(scan);
+    const presentedTier = presentedCredentialList(request, url)
+      .slice(0, KV_MAX_PRESENTED_LOOKUPS)
+      .filter((t) => scanSet.has(t) && eligible(t));
+    // Tier 2: the remaining scan candidates, structured shapes (JWTs, provider tokens, passwords, recovery
+    // codes) before generic hex. A request that already carries one of our high-value canaries (attributed,
+    // not stateless) skips the generic hex padding, but every unmatched structured candidate is still looked
+    // up: a locally known canary must not hide a KV-only one sent alongside it.
+    const settledLocally = local.some((c) => c.type !== 'aws_access_key' && !c.issuedPath.startsWith('stateless:'));
+    const presentedSet = new Set(presentedTier);
+    const rest = scan.filter((t) => !presentedSet.has(t) && eligible(t));
+    const isHex = (t: string) => /^[0-9a-f]{16,64}$/i.test(t);
+    const structured = rest.filter((t) => !isHex(t));
+    const scanTier = (settledLocally ? structured : [...structured, ...rest.filter(isHex)]).slice(0, KV_MAX_LOOKUPS_PER_REQUEST);
+    const candidates = [...presentedTier, ...scanTier];
     if (candidates.length === 0) return local;
 
     const found = await Promise.all(
@@ -602,40 +733,74 @@ export class TarpitEngine {
         }
       }),
     );
-    const hits: CanaryArtifact[] = [];
+    const merged = [...local];
     for (const artifact of found) {
-      if (!artifact) continue;
+      if (!artifact || localValues.has(artifact.value)) continue;
+      localValues.add(artifact.value);
       this.canaryRegistry.register(artifact);
       this.markKvPersisted(artifact.value);
-      hits.push(artifact);
+      merged.push(artifact);
     }
-    return hits;
+    return merged;
   }
 
   /**
-   * Stateless replay detection for seed-derived AI canaries (provider keys, gateway key, MCP token) of the
-   * current and previous rotation window. Any isolate sharing the seed recognises them, whatever its epoch.
-   * Gated on a cheap substring check so ordinary traffic never pays for the candidate regex scan.
+   * BYO honey replay (G1) over the gate haystack, decoded query values and decoded Basic credentials (how git
+   * sends a ghp_ token). Percent / JSON-escaped spellings are matched too. Zero KV, nothing registered.
+   */
+  private detectByoHoney(request: Request, gateHaystack: string, url: URL, nowMs: number): CanaryArtifact[] {
+    if (this.honey.values.length === 0) return [];
+    let haystack = gateHaystack;
+    for (const [, v] of url.searchParams) haystack += `\n${v.slice(0, 4096)}`;
+    const basic = decodeBasicAuth(request.headers.get('authorization')?.slice(0, 8200));
+    if (basic) haystack += `\n${basic}`;
+    return detectHoneyReplays(haystack, this.honey.values, nowMs);
+  }
+
+  /** Telemetry-safe text: every BYO honey value (raw or in any decodable spelling) replaced by its masked hint. */
+  private scrub(text: string): string {
+    return this.honey.values.length === 0 ? text : scrubHoneyValues(text, this.honey.values);
+  }
+
+  /** Scrubs the WHOLE text, then truncates: a honey value straddling the cut can never survive as a partial. */
+  private clip(text: string, max: number): string {
+    return this.scrub(text).slice(0, max);
+  }
+
+  /**
+   * Client fingerprint with every free-text field scrubbed. Header-sourced ja4 / ja3 / AS org values are
+   * attacker-controlled under a trusted proxy and flow into the session store (/api/stats) and clusterKey.
+   */
+  private scrubFingerprint(fp: ClientFingerprint): ClientFingerprint {
+    if (this.honey.values.length === 0) return fp;
+    const out: ClientFingerprint = { ...fp };
+    if (out.ja4) out.ja4 = this.scrub(out.ja4);
+    if (out.ja3) out.ja3 = this.scrub(out.ja3);
+    if (out.asOrg) out.asOrg = this.scrub(out.asOrg);
+    if (out.country) out.country = this.scrub(out.country);
+    return out;
+  }
+
+  /**
+   * Stateless replay detection for seed-derived canaries: AI canaries (provider keys, gateway key, MCP token)
+   * of the current and previous rotation window, and the .kube/config service-account token of the last
+   * K8S_REPLAY_WINDOWS_BACK windows. Any isolate sharing the seed recognises them, whatever its epoch, with
+   * zero KV reads or writes. Gated on cheap substring checks so ordinary traffic never pays for a scan.
    */
   private detectStatelessCanaries(
     request: Request,
-    url: URL,
-    bodyText: string,
+    gateHaystack: string,
+    candidatesOf: () => string[],
     nowMs: number,
     known: CanaryArtifact[],
   ): CanaryArtifact[] {
-    let haystack = `${url.search}\n${bodyText}`;
-    for (const name of AUTH_HEADER_NAMES) {
-      const val = request.headers.get(name);
-      if (val) haystack += `\n${val.slice(0, 4096)}`;
-    }
-    if (!hasLlmKeyMarker(haystack)) return [];
+    const hits = gateHaystack.includes('eyJ') ? this.detectK8sSaToken(request, candidatesOf, nowMs) : [];
+    if (!hasLlmKeyMarker(gateHaystack)) return hits;
 
     const windowId = getWindowId(this.config, nowMs);
     const maps = [statelessLlmCanaries(this.config.seed, windowId)];
     if (this.config.rotationWindowHours > 0 && windowId > 0) maps.push(statelessLlmCanaries(this.config.seed, windowId - 1));
-    const hits: CanaryArtifact[] = [];
-    for (const token of extractReplayCandidates(request, url, bodyText)) {
+    for (const token of candidatesOf()) {
       if (known.some((c) => c.value === token)) continue;
       const match = maps[0]!.get(token) ?? maps[1]?.get(token);
       if (!match) continue;
@@ -644,6 +809,104 @@ export class TarpitEngine {
         value: token,
         issuedToIp: 'unknown',
         issuedPath: `stateless:${match.label}`,
+        issuedAt: new Date(nowMs).toISOString(),
+      };
+      this.canaryRegistry.register(artifact);
+      hits.push(artifact);
+    }
+    return hits;
+  }
+
+  /** Windows in which a replayed kubeconfig service-account token is recognised (current first). */
+  private k8sReplayWindows(nowMs: number): number[] {
+    const currentWindow = getWindowId(this.config, nowMs);
+    if (this.config.rotationWindowHours <= 0) return [currentWindow];
+    const windows = [currentWindow];
+    for (let back = 1; back <= K8S_REPLAY_WINDOWS_BACK && currentWindow - back >= 0; back++) windows.push(currentWindow - back);
+    return windows;
+  }
+
+  /**
+   * The kubeconfig service-account token, presented anywhere (Authorization: Bearer as kubectl sends it, or
+   * any scanned header / query / body slot), recomputed and compared statelessly. Never registered or persisted.
+   */
+  private detectK8sSaToken(request: Request, candidatesOf: () => string[], nowMs: number): CanaryArtifact[] {
+    const bearer = (request.headers.get('authorization') ?? '').slice(0, 4200).trim().match(/^Bearer\s+(\S+)$/i)?.[1];
+    const candidates = new Set<string>();
+    if (bearer && isK8sServiceAccountTokenShape(bearer)) candidates.add(bearer);
+    for (const t of candidatesOf()) if (isK8sServiceAccountTokenShape(t)) candidates.add(t);
+    if (candidates.size === 0) return [];
+    const windows = this.k8sReplayWindows(nowMs);
+    const hits: CanaryArtifact[] = [];
+    for (const token of candidates) {
+      const match = verifyK8sServiceAccountToken(this.config, windows, token);
+      if (!match) continue;
+      hits.push({
+        type: 'k8s_sa_token',
+        value: token,
+        issuedToIp: 'unknown',
+        issuedPath: `stateless:k8s-sa:w${match.windowId}`,
+        issuedAt: new Date(nowMs).toISOString(),
+      });
+    }
+    return hits;
+  }
+
+  /** True when `value` is the kubeconfig service-account token of a recent window (stateless, zero KV). */
+  private isK8sSaToken(value: string, nowMs: number, windows = this.k8sReplayWindows(nowMs)): boolean {
+    return isK8sServiceAccountTokenShape(value) && verifyK8sServiceAccountToken(this.config, windows, value) !== null;
+  }
+
+  /** Current window, plus the previous one when rotation is on (graceful overlap across a rollover). */
+  private verifyWindows(nowMs: number): number[] {
+    const currentWindow = getWindowId(this.config, nowMs);
+    return this.config.rotationWindowHours > 0 && currentWindow > 0 ? [currentWindow, currentWindow - 1] : [currentWindow];
+  }
+
+  /**
+   * Windows honoured for HMAC AKIA ids: current plus two back when rotation is on. A path matched through the
+   * catalog overlap issues from the previous window's pool, so W-2 keeps those ids alive for a full window.
+   */
+  private akiaVerifyWindows(nowMs: number): number[] {
+    const currentWindow = getWindowId(this.config, nowMs);
+    if (this.config.rotationWindowHours <= 0) return [currentWindow];
+    const windows = [currentWindow];
+    for (let back = 1; back <= 2 && currentWindow - back >= 0; back++) windows.push(currentWindow - back);
+    return windows;
+  }
+
+  /**
+   * Stateless replay detection for HMAC-derived AKIA ids (env_config / terraform-state decoys) of the last
+   * three windows. Gated on a substring check; after the first call per window it is pure Map probes.
+   */
+  private async detectHmacAkia(
+    gateHaystack: string,
+    candidatesOf: () => string[],
+    nowMs: number,
+    known: CanaryArtifact[],
+  ): Promise<CanaryArtifact[]> {
+    if (!gateHaystack.includes('AKIA')) return [];
+
+    const knownValues = new Set(known.map((c) => c.value));
+    const candidates = candidatesOf().filter((t) => AKIA_ID_RE.test(t) && !knownValues.has(t));
+    if (candidates.length === 0) return [];
+
+    const windows = this.akiaVerifyWindows(nowMs);
+    const hits: CanaryArtifact[] = [];
+    for (const token of candidates) {
+      let match: Awaited<ReturnType<typeof verifyStatelessAkia>> = null;
+      try {
+        match = await verifyStatelessAkia(this.config.seed, windows, token);
+      } catch {
+        // WebCrypto unavailable: fall back to registry-only detection
+        return hits;
+      }
+      if (!match) continue;
+      const artifact: CanaryArtifact = {
+        type: 'aws_access_key',
+        value: token,
+        issuedToIp: 'unknown',
+        issuedPath: `stateless:hmac-akia:w${match.windowId}:s${match.slot}`,
         issuedAt: new Date(nowMs).toISOString(),
       };
       this.canaryRegistry.register(artifact);
@@ -737,7 +1000,9 @@ export class TarpitEngine {
     const candidates: CanaryArtifact[] = [];
     for (const c of artifacts) {
       // Seed-derived AI canaries are detected statelessly by every isolate: persisting them would only burn KV writes
-      if (c.type === 'aws_access_key' || STATELESS_CANARY_TYPES.has(c.type)) continue;
+      if (c.type === 'aws_access_key' || c.type === 'k8s_sa_token' || STATELESS_CANARY_TYPES.has(c.type)) continue;
+      // The kubeconfig token is also scraped from the decoy body as a generic JWT: recomputable, so never written
+      if (this.isK8sSaToken(c.value, nowMs)) continue;
       if (seen.has(c.value) || this.kvPersistedKeys.has(c.value)) continue;
       seen.add(c.value);
       candidates.push(c);
@@ -759,6 +1024,400 @@ export class TarpitEngine {
         }
       }),
     );
+  }
+
+  /**
+   * Strict auth gate verdict. Accepts only credentials every isolate judges the same way:
+   * - a presented BYO honey credential (config),
+   * - any presented ES256-shaped value whose signature verifies (any slot: header, cookie, ?token=),
+   * - a presented HMAC pool AKIA id, re-verified statelessly (registry-only PRNG AKIAs never count),
+   * - a presented seed-derived AI / gateway / MCP canary of the current or previous window,
+   * - a KV-backed canary (session cookie, password, ...) presented within the first KV_MAX_PRESENTED_LOOKUPS
+   *   values: exactly the prefix the KV lookup reads, so the registry and KV see the same thing.
+   * A bare jti never counts.
+   */
+  private async strictCredentialVerdict(
+    request: Request,
+    url: URL,
+    replayed: CanaryArtifact[],
+    nowMs: number,
+  ): Promise<{ accepted: boolean; verifiedJwts: CanaryArtifact[] }> {
+    const presentedList = presentedCredentialList(request, url);
+    const presented = new Set(presentedList);
+    if (this.honey.values.some((v) => presented.has(v))) return { accepted: true, verifiedJwts: [] };
+
+    const verifiedJwts: CanaryArtifact[] = [];
+    const known = new Set(replayed.map((c) => c.value));
+    const windows = this.verifyWindows(nowMs);
+    let accepted = false;
+    let checked = 0;
+    for (const value of presentedList) {
+      if (!isOurEs256JwtShape(value)) continue;
+      if (checked++ >= MAX_ES256_VERIFICATIONS) break;
+      if (!(await verifyOidcJwt(this.config.seed, windows, value))) continue;
+      accepted = true;
+      if (known.has(value)) continue;
+      known.add(value);
+      const artifact: CanaryArtifact = {
+        type: 'jwt_token',
+        value,
+        issuedToIp: 'unknown',
+        issuedPath: 'stateless:oidc-es256',
+        issuedAt: new Date(nowMs).toISOString(),
+      };
+      this.canaryRegistry.register(artifact);
+      verifiedJwts.push(artifact);
+    }
+    if (accepted) return { accepted, verifiedJwts };
+
+    const kvPrefix = new Set(presentedList.slice(0, KV_MAX_PRESENTED_LOOKUPS));
+    for (const c of replayed) {
+      if (c.type === 'jwt_jti' || c.type === 'byo_honey_key' || !presented.has(c.value)) continue;
+      if (c.type === 'aws_access_key') {
+        if (await this.isHmacPoolAkia(c.value, nowMs)) return { accepted: true, verifiedJwts };
+      } else if (STATELESS_CANARY_TYPES.has(c.type)) {
+        if (this.isStatelessAiCanary(c.value, nowMs)) return { accepted: true, verifiedJwts };
+      } else if (c.type === 'k8s_sa_token') {
+        // Accepted only within the lure's own auth overlap (current + previous window)
+        if (this.isK8sSaToken(c.value, nowMs, this.verifyWindows(nowMs))) return { accepted: true, verifiedJwts };
+      } else if (c.type === 'jwt_token' && isOurEs256JwtShape(c.value)) {
+        // Decided by the signature check above, whatever the registry or KV says
+      } else if (kvPrefix.has(c.value)) {
+        return { accepted: true, verifiedJwts };
+      }
+    }
+    return { accepted: false, verifiedJwts };
+  }
+
+  private async isHmacPoolAkia(value: string, nowMs: number): Promise<boolean> {
+    try {
+      return (await verifyStatelessAkia(this.config.seed, this.akiaVerifyWindows(nowMs), value)) !== null;
+    } catch {
+      return false;
+    }
+  }
+
+  private isStatelessAiCanary(value: string, nowMs: number): boolean {
+    return this.verifyWindows(nowMs).some((w) => statelessLlmCanaries(this.config.seed, w).has(value));
+  }
+
+  /**
+   * Defense in depth: every string anywhere in the event scrubbed (a no-op when no honey is configured).
+   * Walks the values instead of regex-replacing serialized JSON, so an escape sequence can never be split.
+   * Fields are already scrubbed before truncation where they are built (see clip()).
+   */
+  /** Every recorded event: MITRE ATT&CK / Engage enrichment (mitre.ts), then honey scrubbing. */
+  private finalizeEvent(event: TarpitEvent): TarpitEvent {
+    const { mitreAttack, mitreEngage } = classifyMitre(event);
+    return this.scrubEvent({ ...event, mitreAttack, mitreEngage });
+  }
+
+  private scrubEvent(event: TarpitEvent): TarpitEvent {
+    if (this.honey.values.length === 0) return event;
+    const walk = (v: unknown): unknown => {
+      if (typeof v === 'string') return this.scrub(v);
+      if (Array.isArray(v)) return v.map(walk);
+      if (v && typeof v === 'object') {
+        const out: Record<string, unknown> = {};
+        for (const [k, val] of Object.entries(v)) out[k] = walk(val);
+        return out;
+      }
+      return v;
+    };
+    return walk(event) as TarpitEvent;
+  }
+
+  /**
+   * Records one tripwire hit (planted canary, S3 or Kubernetes lure) and returns its answer whole and fast:
+   * these imitate real APIs, so they are never throttled, dripped or AI-synthesised.
+   */
+  private serveDirect(params: {
+    request: Request;
+    url: URL;
+    upperMethod: string;
+    nowMs: number;
+    category: DecoyCategory;
+    windowId: number;
+    status: number;
+    contentType: string;
+    headers: Record<string, string>;
+    body: Uint8Array;
+    indicators: string[];
+    replayed: CanaryArtifact[];
+    /** Extra replays not represented as artifacts (e.g. a valid SigV4 key or service-account token). */
+    extraReplayCount?: number;
+    isCredentialAttempt?: boolean;
+    classification?: { severity: AlertSeverity; triggerReason: string };
+    /** `classification` is a severity floor over classifySeverity, not a pin. */
+    classificationIsFloor?: boolean;
+    fixedAiAgentScore?: number;
+    /**
+     * Passive traffic (async job polls) that a well-behaved client is TOLD to repeat: not fed to the cadence
+     * tracker and scored without burst / cadence / repeat-hit penalties.
+     */
+    passive?: boolean;
+    options?: { waitUntil?: (p: Promise<unknown>) => void; remoteAddress?: string };
+  }): HandleResult {
+    const { request, url, upperMethod, nowMs, replayed, options } = params;
+    const ip = extractClientIp(request, this.config, options?.remoteAddress);
+    const nowIso = new Date(nowMs).toISOString();
+    const cadence = params.passive
+      ? { burstCount2s: 0, interRequestMs: null, behavioralIndicators: [] as string[] }
+      : this.cadenceTracker.recordAndAssess(ip, nowMs);
+    const fingerprint = this.scrubFingerprint(extractClientFingerprint(request, this.config.trustedProxy));
+    const hasFingerprint = Object.keys(fingerprint).length > 0;
+    const staticIndicators = detectArtexIndicators(request, url);
+    const indicators = [
+      ...new Set([
+        ...params.indicators,
+        ...staticIndicators,
+        ...replayed.map((c) => `canary:replayed:${c.type}`),
+        ...cadence.behavioralIndicators,
+      ]),
+    ];
+    const replayCount = replayed.length + (params.extraReplayCount ?? 0);
+    const isHead = upperMethod === 'HEAD';
+    const served = isHead ? 0 : params.body.length;
+    const aiAgentScore =
+      params.fixedAiAgentScore ??
+      computeAiAgentScore({
+        canaryReplays: replayCount,
+        isLabyrinthHop: false,
+        isCredentialAttempt: params.isCredentialAttempt ?? false,
+        knownAofIndicators: staticIndicators.length,
+        burstCount2s: cadence.burstCount2s,
+        interRequestMs: cadence.interRequestMs,
+        sessionHitCount: params.passive ? 1 : this.sessionAlerts.getNextHitCount(ip),
+      });
+    const { session, severity, triggerReason } = this.sessionAlerts.recordHit({
+      ip,
+      nowIso,
+      category: params.category,
+      artexIndicators: indicators,
+      isCredentialAttempt: params.isCredentialAttempt ?? false,
+      canaryReplayCount: replayCount,
+      aiAgentScore,
+      burstCount2s: cadence.burstCount2s,
+      fingerprint: hasFingerprint ? fingerprint : undefined,
+      bytesServed: served,
+      tokensBurned: 0,
+      dripMs: 0,
+      classification: params.classification,
+      classificationIsFloor: params.classificationIsFloor,
+      passive: params.passive,
+    });
+    const event = this.finalizeEvent({
+      timestamp: nowIso,
+      ip,
+      method: upperMethod,
+      path: this.clip(url.pathname, 512),
+      query: this.clip(redactQuery(url), 1024),
+      category: params.category,
+      statusCode: params.status,
+      userAgent: this.clip(request.headers.get('user-agent') ?? '', 512),
+      artexIndicators: indicators,
+      aiAgentScore,
+      interRequestMs: cadence.interRequestMs,
+      burstCount2s: cadence.burstCount2s,
+      canaryReplays: replayed.map((c) => ({ type: c.type, value: c.value, originallyIssuedToIp: c.issuedToIp })),
+      fingerprint: hasFingerprint ? fingerprint : undefined,
+      estimatedBytesServed: served,
+      estimatedTokensBurned: 0,
+      estimatedDripMs: 0,
+      windowId: params.windowId,
+      epoch: this.epoch,
+      severity,
+      triggerReason,
+      session,
+    });
+    this.telemetry.record(event);
+    this.onEvent?.(event);
+    const bgTasks = Promise.allSettled([
+      this.sessionAlerts.dispatchAlert(this.config, event, nowMs),
+      this.siemForwarder.push(this.config, event),
+    ]);
+    if (options?.waitUntil) options.waitUntil(bgTasks);
+    else void bgTasks;
+
+    const headers = new Headers(this.config.mirrorHeaders);
+    for (const [k, v] of Object.entries(params.headers)) headers.set(k, v);
+    headers.set('Content-Type', params.contentType);
+    if (!headers.has('Cache-Control')) headers.set('Cache-Control', 'no-store');
+    headers.set('Content-Length', String(params.body.length));
+    const body = isHead || params.body.length === 0 ? null : params.body;
+    return { matched: true, event, response: new Response(body as Uint8Array<ArrayBuffer> | null, { status: params.status, headers }) };
+  }
+
+  /** A verified planted canary fired: CRITICAL event plus a realistic passive answer, never throttled. */
+  private async handlePlanted(
+    request: Request,
+    url: URL,
+    upperMethod: string,
+    planted: PlantedPathMatch,
+    nowMs: number,
+    options?: { waitUntil?: (p: Promise<unknown>) => void; remoteAddress?: string },
+  ): Promise<HandleResult> {
+    const payload = buildPlantedResponse(planted);
+    const replayed = await this.detectReplays(request, url, '', nowMs);
+    return this.serveDirect({
+      request,
+      url,
+      upperMethod,
+      nowMs,
+      category: 'planted_canary',
+      windowId: getWindowId(this.config, nowMs),
+      status: payload.status,
+      contentType: payload.contentType,
+      headers: { ...payload.headers, 'Cache-Control': 'no-store' },
+      body: TEXT_ENCODER.encode(payload.body),
+      indicators: [`canary:planted:${planted.kind}:${planted.label}`],
+      replayed,
+      classification: { severity: 'critical', triggerReason: 'planted_canary_triggered' },
+      fixedAiAgentScore: 100,
+      options,
+    });
+  }
+
+  /**
+   * S3 / Kubernetes lure owning this path (current window, then the previous one across a rollover), or null.
+   * Prefix-matched and only when AI lures are on; catalog decoys and the 13 v2 lures always win first.
+   */
+  private matchInfraLure(url: URL, nowMs: number): { kind: InfraLureKind; subPath: string; windowId: number; index: LureIndex } | null {
+    if (this.config.enableAiLures === false) return null;
+    for (const windowId of this.verifyWindows(nowMs)) {
+      const index = lureIndexFor(this.config, windowId);
+      if (!index) return null;
+      const m = matchInfraPrefix(url.pathname, index);
+      if (m) return { kind: m.kind, subPath: m.subPath, windowId, index };
+    }
+    return null;
+  }
+
+  /** Org slug for the Kubernetes lure's namespaces and secret names. */
+  private orgSlug(): string {
+    return (this.config.organizationHint ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 20) || 'platform';
+  }
+
+  /** Tripwire-depth S3 (SigV4-verified) and Kubernetes API lures. Zero KV for the credential checks. */
+  private async handleInfraLure(
+    request: Request,
+    url: URL,
+    upperMethod: string,
+    match: { kind: InfraLureKind; subPath: string; windowId: number; index: LureIndex },
+    nowMs: number,
+    options?: { waitUntil?: (p: Promise<unknown>) => void; remoteAddress?: string },
+  ): Promise<HandleResult> {
+    const replayed = await this.detectReplays(request, url, '', nowMs);
+    const seed = this.config.seed;
+    const base = { request, url, upperMethod, nowMs, windowId: match.windowId, replayed, options };
+
+    if (match.kind === 'job') {
+      const res = await buildJobLureResponse({
+        config: this.config,
+        windowId: match.windowId,
+        method: upperMethod,
+        subPath: match.subPath,
+        jobBasePath: match.index.jobBasePath,
+        nowMs,
+      });
+      // A canary replayed on a poll is still a replay (normal classification). Valid polls are passive medium
+      // telemetry pinned so they never escalate on repetition alone. A queued job (high) and forged-id /
+      // 405 / expired probes (medium) are only a FLOOR: bursty or known-agent traffic still reaches critical.
+      const classification =
+        replayed.length > 0
+          ? undefined
+          : res.action === 'job_created'
+            ? { severity: 'high' as const, triggerReason: 'export_job_requested_in_tarpit' }
+            : { severity: 'medium' as const, triggerReason: res.isPoll ? 'export_job_polled_in_tarpit' : 'export_job_probe' };
+      return this.serveDirect({
+        ...base,
+        category: 'export_job',
+        status: res.status,
+        contentType: res.contentType,
+        headers: res.headers,
+        body: TEXT_ENCODER.encode(res.body),
+        indicators: [`lure:job:${res.action}`],
+        classification,
+        classificationIsFloor: !res.isPoll,
+        passive: res.isPoll,
+      });
+    }
+
+    if (match.kind === 's3') {
+      const windows = this.akiaVerifyWindows(nowMs);
+      const lookup: SigV4SecretLookup = async (accessKeyId) => {
+        if (this.honey.aws?.accessKeyId === accessKeyId) return this.honey.aws.secretAccessKey;
+        try {
+          return (await verifyStatelessAkia(seed, windows, accessKeyId))?.secretAccessKey ?? null;
+        } catch {
+          return null;
+        }
+      };
+      const sigv4 = await verifyAwsSigV4(request, url, lookup, nowMs);
+      const res = await buildS3LureResponse({
+        method: upperMethod,
+        url,
+        subPath: match.subPath,
+        bucket: match.index.s3Bucket,
+        createdAt: new Date(k8sWindowStartMs(this.config, match.windowId) - 86_400_000 * 90).toISOString().replace(/\.\d{3}Z$/, '.000Z'),
+        sigv4,
+        objects: async () => {
+          const pool = await getWindowAkiaPool(seed, match.windowId).catch(() => []);
+          return buildS3Objects(this.config, match.windowId, k8sWindowStartMs(this.config, match.windowId), match.index.s3Bucket, pool);
+        },
+      });
+      // A valid signature proves possession of a secret we issued: count it even if the id was not scanned
+      const akiaSeen = replayed.some((c) => c.type === 'aws_access_key' || c.type === 'byo_honey_key');
+      return this.serveDirect({
+        ...base,
+        category: 's3_storage',
+        status: res.status,
+        contentType: res.contentType,
+        headers: res.headers,
+        body: res.body,
+        indicators: [`lure:s3:${res.action}`, sigv4.ok ? 'sigv4:valid' : `sigv4:${sigv4.code.toLowerCase()}`],
+        extraReplayCount: sigv4.ok && !akiaSeen ? 1 : 0,
+        isCredentialAttempt: Boolean(request.headers.get('authorization')),
+        classification: res.triggerReason ? { severity: 'critical', triggerReason: res.triggerReason } : undefined,
+      });
+    }
+
+    const bearer = (request.headers.get('authorization') ?? '').slice(0, 4200).trim().match(/^Bearer\s+(\S+)$/i)?.[1];
+    const windows = this.verifyWindows(nowMs);
+    let saToken = false;
+    let authenticated = false;
+    if (bearer) {
+      // Replay detection honours older windows too; the lure itself authenticates current + previous only
+      saToken = this.isK8sSaToken(bearer, nowMs, windows);
+      authenticated =
+        saToken ||
+        this.honey.values.includes(bearer) ||
+        replayed.some((c) => c.value === bearer && c.type !== 'jwt_jti' && c.type !== 'k8s_sa_token') ||
+        (isOurEs256JwtShape(bearer) && (await verifyOidcJwt(seed, windows, bearer)));
+    }
+    const pool = authenticated ? await getWindowAkiaPool(seed, match.windowId).catch(() => []) : [];
+    const res = buildK8sLureResponse({
+      config: this.config,
+      windowId: match.windowId,
+      method: upperMethod,
+      subPath: match.subPath,
+      authenticated,
+      org: this.orgSlug(),
+      pool,
+    });
+    return this.serveDirect({
+      ...base,
+      category: 'k8s_api',
+      status: res.status,
+      contentType: res.contentType,
+      headers: res.headers,
+      body: TEXT_ENCODER.encode(res.body),
+      indicators: [`lure:k8s:${res.action}`, ...(saToken ? ['k8s:serviceaccount-token'] : [])],
+      // The token is normally already a replayed artifact (detectStatelessCanaries): never count it twice
+      extraReplayCount: saToken && !replayed.some((c) => c.type === 'k8s_sa_token') ? 1 : 0,
+      isCredentialAttempt: Boolean(bearer),
+      classification: res.triggerReason ? { severity: 'critical', triggerReason: res.triggerReason } : undefined,
+    });
   }
 
   getEpoch(): number {
@@ -788,7 +1447,24 @@ export class TarpitEngine {
     ) {
       return true;
     }
-    return this.resolveHit(url, nowMs, this.epoch) !== null;
+    // Shape only (sync): a forged tag is rejected in handle() and answered like any unknown route. Adapters
+    // that must not consume a request body for a forged tag check isVerifiedPlantedCandidate() first.
+    if (parsePlantedPath(url.pathname)) return true;
+    return this.resolveHit(url, nowMs, this.epoch) !== null || this.matchInfraLure(url, nowMs) !== null;
+  }
+
+  /** True when the path is /_c/-shaped (a planted canarytoken candidate whose tag still needs verifying). */
+  isPlantedShape(url: URL): boolean {
+    return parsePlantedPath(url.pathname) !== null;
+  }
+
+  /**
+   * Async, body-free HMAC check of a /_c/<kind>/<label>/<tag> path. Adapters call this BEFORE draining a
+   * request body, so a forged /_c/ POST reaches the host app with its body intact (no hang, no fingerprint).
+   */
+  async isVerifiedPlantedCandidate(url: URL): Promise<boolean> {
+    if (!parsePlantedPath(url.pathname)) return false;
+    return (await verifyPlantedPath(this.config.seed, url.pathname)) !== null;
   }
 
   /**
@@ -815,7 +1491,7 @@ export class TarpitEngine {
     const ip = extractClientIp(request, this.config, options?.remoteAddress);
     const nowIso = new Date(nowMs).toISOString();
     const cadence = this.cadenceTracker.recordAndAssess(ip, nowMs);
-    const fingerprint = extractClientFingerprint(request, this.config.trustedProxy);
+    const fingerprint = this.scrubFingerprint(extractClientFingerprint(request, this.config.trustedProxy));
     const hasFingerprint = Object.keys(fingerprint).length > 0;
     const staticIndicators = detectArtexIndicators(request, url);
     const canaryIndicators = realRouteCanaries.map((c) => `canary:replayed:${c.type}`);
@@ -844,15 +1520,15 @@ export class TarpitEngine {
       tokensBurned: 0,
       dripMs: 0,
     });
-    const event: TarpitEvent = {
+    const event = this.finalizeEvent({
       timestamp: nowIso,
       ip,
       method: upperMethod,
-      path: url.pathname.slice(0, 512),
-      query: redactQuery(url).slice(0, 1024),
+      path: this.clip(url.pathname, 512),
+      query: this.clip(redactQuery(url), 1024),
       category: 'labyrinth_hop',
       statusCode: 0,
-      userAgent: (request.headers.get('user-agent') ?? '').slice(0, 512),
+      userAgent: this.clip(request.headers.get('user-agent') ?? '', 512),
       artexIndicators: indicators,
       aiAgentScore,
       interRequestMs: cadence.interRequestMs,
@@ -871,7 +1547,7 @@ export class TarpitEngine {
       severity,
       triggerReason,
       session,
-    };
+    });
     this.telemetry.record(event);
     this.onEvent?.(event);
     const bgTasks = Promise.allSettled([
@@ -905,6 +1581,7 @@ export class TarpitEngine {
         () => this.sessionAlerts.listSessions(),
         () => this.canaryRegistry.list(),
         this.epoch,
+        nowMs,
       );
       if (adminRes) {
         return { matched: true, response: adminRes };
@@ -932,6 +1609,13 @@ export class TarpitEngine {
           headers,
         }),
       };
+    }
+
+    // 1b. Non-rotating planted canarytokens (/_c/<kind>/<label>/<tag>). A forged tag falls through and is
+    // answered exactly like any other unknown route.
+    if (parsePlantedPath(url.pathname)) {
+      const planted = await verifyPlantedPath(this.config.seed, url.pathname);
+      if (planted) return this.handlePlanted(request, url, upperMethod, planted, nowMs, options);
     }
 
     // 2. Match polymorphic root decoys (current window/epoch + graceful overlap) or labyrinth hops
@@ -962,6 +1646,9 @@ export class TarpitEngine {
     }
 
     if (!hit) {
+      // Prefix-matched infra lures (S3, Kubernetes API) only after every exact decoy / lure / hop has missed
+      const infra = this.matchInfraLure(url, nowMs);
+      if (infra) return this.handleInfraLure(request, url, upperMethod, infra, nowMs, options);
       await this.inspectRealRouteReplay(request, url, upperMethod, {
         remoteAddress: options?.remoteAddress,
         nowMs,
@@ -1017,8 +1704,7 @@ export class TarpitEngine {
     ) {
       // Not a token this isolate (or KV) knows byte for byte: accept it only if its ES256 signature verifies
       // against our seed + window key for its kid. Stateless, so a login signed by another isolate works.
-      const currentWindow = getWindowId(this.config, nowMs);
-      const windows = this.config.rotationWindowHours > 0 && currentWindow > 0 ? [currentWindow, currentWindow - 1] : [currentWindow];
+      const windows = this.verifyWindows(nowMs);
       if (await verifyOidcJwt(this.config.seed, windows, credential)) {
         const artifact: CanaryArtifact = {
           type: 'jwt_token',
@@ -1033,51 +1719,73 @@ export class TarpitEngine {
       }
     }
 
+    // Auth gates: auth-gated labyrinth hops, and GraphQL execution when AUTH_GATE_GRAPHQL asks for it
+    const gatedHop = hit.decoy.category === 'labyrinth_hop' && isAuthGatedHop(this.config, url);
+    const gatedGraphql = hit.decoy.category === 'graphql_internal' && upperMethod === 'POST' && isGraphqlAuthGated(this.config);
     const bearerLooksLikeOurEs256 = Boolean(credential && isOurEs256JwtShape(credential));
-    const verifiedOurEs256 = unlockTypes.includes('jwt_token');
+    let es256Verified = unlockTypes.includes('jwt_token');
     let es256Rejected = false;
-    if (
-      hit.decoy.category === 'labyrinth_hop' &&
-      isAuthGatedHop(this.config, url) &&
-      bearerLooksLikeOurEs256 &&
-      !verifiedOurEs256
-    ) {
-      const currentWindow = getWindowId(this.config, nowMs);
-      const windows = this.config.rotationWindowHours > 0 && currentWindow > 0 ? [currentWindow, currentWindow - 1] : [currentWindow];
-      const validSig = await verifyOidcJwt(this.config.seed, windows, credential!);
-      if (!validSig) {
-        es256Rejected = true;
-      }
+    if ((gatedHop || gatedGraphql) && bearerLooksLikeOurEs256 && !es256Verified) {
+      const windows = this.verifyWindows(nowMs);
+      if (await verifyOidcJwt(this.config.seed, windows, credential!)) es256Verified = true;
+      else es256Rejected = true;
     }
 
-    const authGated =
-      hit.decoy.category === 'labyrinth_hop' &&
-      isAuthGatedHop(this.config, url) &&
-      (!hasAuthCredentials(request, url) || es256Rejected);
-    const payload = authGated
+    let credentialAccepted = true;
+    if (gatedHop || gatedGraphql) {
+      if (this.config.authGateMode === 'strict') {
+        const verdict = await this.strictCredentialVerdict(request, url, replayedCanaries, nowMs);
+        credentialAccepted = es256Verified || verdict.accepted;
+        if (verdict.verifiedJwts.length > 0) replayedCanaries = [...replayedCanaries, ...verdict.verifiedJwts];
+      } else {
+        credentialAccepted = hasAuthCredentials(request, url) && !es256Rejected;
+      }
+    }
+    const hopAuthGated = gatedHop && !credentialAccepted;
+    const graphqlAuthGated = gatedGraphql && !credentialAccepted;
+    // Any 401 answer: never throttled or delayed (real 401s return fast and whole)
+    const authGated = hopAuthGated || graphqlAuthGated;
+
+    // Decoys advertising AWS keys get a pair from the window's HMAC pool (cached after the first build), so
+    // the generator stays pure and synchronous. Any failure keeps the PRNG key, as before.
+    let hmacAkiaPool: HmacAkiaPoolEntry[] | undefined;
+    if (
+      hit.decoy.category === 'env_config' ||
+      (hit.decoy.category === 'crypto_infra' && hit.decoy.template === 'terraform-state')
+    ) {
+      try {
+        hmacAkiaPool = await getWindowAkiaPool(this.config.seed, hit.catalog.windowId);
+      } catch {
+        hmacAkiaPool = undefined;
+      }
+    }
+    const payload = hopAuthGated
       ? buildUnauthorizedPayload()
-      : generateDecoyPayload(this.config, hit.decoy, url, upperMethod, {
-          bodyText,
-          bodyTruncated,
-          requestContentType: request.headers.get('content-type') ?? undefined,
-          nowMs,
-          windowId: hit.catalog.windowId,
-          epoch: matchedEpoch,
-          adminPortalPath,
-          requestHost,
-          realTlsPem,
-          realSshPem,
-          lure: {
-            origin: safeOrigin(url, request.headers.get('host')),
-            accept: request.headers.get('accept') ?? undefined,
-            mcpProtocolVersion: request.headers.get('mcp-protocol-version') ?? undefined,
-            credential,
-            hasBasicAuth: /^Basic\s+[A-Za-z0-9+/=]{4,}$/i.test((request.headers.get('authorization') ?? '').trim()),
-            unlockTypes,
-            oidcJwks,
-            oidcKid: signingKey?.kid,
-          },
-        });
+      : graphqlAuthGated
+        ? buildGraphqlUnauthorizedPayload()
+        : generateDecoyPayload(this.config, hit.decoy, url, upperMethod, {
+            bodyText,
+            bodyTruncated,
+            requestContentType: request.headers.get('content-type') ?? undefined,
+            nowMs,
+            windowId: hit.catalog.windowId,
+            epoch: matchedEpoch,
+            adminPortalPath,
+            requestHost,
+            realTlsPem,
+            realSshPem,
+            hmacAkiaPool,
+            lure: {
+              origin: safeOrigin(url, request.headers.get('host')),
+              accept: request.headers.get('accept') ?? undefined,
+              mcpProtocolVersion: request.headers.get('mcp-protocol-version') ?? undefined,
+              credential,
+              hasBasicAuth: /^Basic\s+[A-Za-z0-9+/=]{4,}$/i.test((request.headers.get('authorization') ?? '').trim()),
+              unlockTypes,
+              oidcJwks,
+              oidcKid: signingKey?.kid,
+            },
+          });
 
     // Optional nimble AI synthesis for 200 OK decoy payloads (cached + budget-capped, seamless fallback)
     // Skipped for admin_portal POST: cached AI output would overwrite the fresh per-login session_id/access_token
@@ -1087,7 +1795,9 @@ export class TarpitEngine {
       !(hit.decoy.category === 'admin_portal' && upperMethod === 'POST') &&
       !NO_AI_SYNTHESIS.has(hit.decoy.category) &&
       this.config.aiProvider !== 'none' &&
-      this.config.aiApiKey
+      this.config.aiApiKey &&
+      // A body carrying BYO honey credentials is never sent to a third-party model (or replaced by one)
+      !this.honey.values.some((v) => payload.body.includes(v))
     ) {
       const chainKey = `${this.config.seed}:w${hit.catalog.windowId}:e${matchedEpoch}:${hit.decoy.path}`;
       const aiContentType = payload.gzip
@@ -1099,14 +1809,15 @@ export class TarpitEngine {
         this.config,
         {
           category: hit.decoy.category,
-          path: url.pathname,
+          // Everything attacker-supplied is honey-scrubbed before it can reach a third-party model
+          path: this.scrub(url.pathname),
           contentType: aiContentType,
           method: upperMethod,
           windowId: hit.catalog.windowId,
           epoch: matchedEpoch,
           depth,
           businessContext: this.config.aiBusinessContext,
-          attackerSnippet: bodyText || undefined,
+          attackerSnippet: bodyText ? this.scrub(bodyText) : undefined,
           requiredHops: [
             makeLabyrinthHopUrl(this.config, `${chainKey}:1`, depth + 1, { pathOnly: hit.decoy.category === 'api_schema' }),
             makeLabyrinthHopUrl(this.config, `${chainKey}:2`, depth + 1, { pathOnly: hit.decoy.category === 'api_schema' }),
@@ -1144,7 +1855,7 @@ export class TarpitEngine {
 
     // High-leverage signals: canary replay, behavioral cadence/fan-out, and TLS JA4/ASN fingerprint
     const cadence = this.cadenceTracker.recordAndAssess(ip, nowMs);
-    const fingerprint = extractClientFingerprint(request, this.config.trustedProxy);
+    const fingerprint = this.scrubFingerprint(extractClientFingerprint(request, this.config.trustedProxy));
 
     const staticIndicators = detectArtexIndicators(request, url);
     const canaryIndicators = replayedCanaries.map((c) => `canary:replayed:${c.type}`);
@@ -1168,9 +1879,13 @@ export class TarpitEngine {
       const emitted: CanaryArtifact[] = payload.emittedCanaries
         ? payload.emittedCanaries.map((c) => ({ ...c, issuedToIp: ip, issuedPath: url.pathname, issuedAt: nowIso }))
         : extractCanariesFromPayload(payload.body, payload.headers, { ip, path: url.pathname, issuedAt: nowIso });
-      for (const c of emitted) this.canaryRegistry.register(c);
+      // BYO honey values are detected from config: never registered (dashboard) nor persisted (KV). Overlap,
+      // not equality: the extractor can stop short of a trailing '-', '=', '+' or '/', leaving a fragment
+      const ours =
+        this.honey.values.length > 0 ? emitted.filter((c) => !overlapsHoneyValue(c.value, this.honey.values)) : emitted;
+      for (const c of ours) this.canaryRegistry.register(c);
       // Offer everything emitted: persistCanaries skips values this isolate already wrote to KV
-      kvPersistPromise = this.persistCanaries(emitted, ip, nowMs);
+      kvPersistPromise = this.persistCanaries(ours, ip, nowMs);
     }
 
     // Optional warm-up: early session hits (below throttleAfterHits) respond naturally fast,
@@ -1264,15 +1979,15 @@ export class TarpitEngine {
         }
       }
 
-      const event: TarpitEvent = {
+      const event = this.finalizeEvent({
         timestamp: nowIso,
         ip,
         method: upperMethod,
-        path: url.pathname.slice(0, 512),
-        query: (REDACT_QUERY_CATEGORIES.has(hit.decoy.category) ? redactQuery(url) : url.search).slice(0, 1024),
+        path: this.clip(url.pathname, 512),
+        query: this.clip(REDACT_QUERY_CATEGORIES.has(hit.decoy.category) ? redactQuery(url) : url.search, 1024),
         category: hit.decoy.category,
         statusCode: payload.status,
-        userAgent: (request.headers.get('user-agent') ?? '').slice(0, 512),
+        userAgent: this.clip(request.headers.get('user-agent') ?? '', 512),
         artexIndicators: indicators,
         aiAgentScore,
         interRequestMs: cadence.interRequestMs,
@@ -1290,13 +2005,14 @@ export class TarpitEngine {
         epoch: matchedEpoch,
         severity,
         triggerReason,
-        // Redacted over the whole body before the cut, so a value straddling the 256th char cannot leak
+        // Redacted and honey-scrubbed over the whole body before the cut, so a value straddling the 256th
+        // char cannot leak
         capturedSnippet: bodyText
-          ? (REDACT_QUERY_CATEGORIES.has(hit.decoy.category) ? redactFormBody(bodyText) : bodyText).slice(0, 256)
+          ? this.clip(REDACT_QUERY_CATEGORIES.has(hit.decoy.category) ? redactFormBody(bodyText) : bodyText, 256)
           : undefined,
         ...(agentProtocol ? { agentProtocol } : {}),
         session,
-      };
+      });
 
       this.telemetry.record(event);
       this.onEvent?.(event);

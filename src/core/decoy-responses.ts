@@ -22,10 +22,13 @@ import { llmCanaryKey, tenantAiStack } from './ai-canaries.ts';
 import { generateGraphqlPayload } from './graphql-resolver.ts';
 import { aiEnvPairs, generateAiConfigPayload, generateLlmPayload } from './llm-lure.ts';
 import { safeOrigin } from './lure-context.ts';
+import { honeyCredentials, honeyEnvPairs } from './honey-credentials.ts';
 import { lureIndexFor } from './lure-paths.ts';
 import { generateMcpPayload } from './mcp-lure.ts';
 import { generateOidcPayload } from './oidc-lure.ts';
+import { k8sServiceAccountToken } from './k8s-lure.ts';
 import type { LureContext, LureRequestInfo } from './lure-context.ts';
+import type { HmacAkiaPoolEntry } from './hmac-canaries.ts';
 import type { AgentAction, AgentProtocolInfo, CanaryType, DecoyCatalog, GeneratedDecoy, TarpitConfig } from './types.ts';
 
 /** Lowercase hex string from `byteLen` CSPRNG bytes (never derived from the route seed). */
@@ -102,6 +105,8 @@ export function labyrinthTotalCount(baseCount: number, growthPerMin: number, now
   return baseCount + Math.floor(Math.max(0, nowMs - windowStartMs) / 60_000) * growthPerMin;
 }
 
+/** Roles of the few labyrinth directory rows that carry an access key id (service accounts and admins). */
+const LABYRINTH_KEY_ROLES = ['svc_deployer', 'platform_admin', 'ci_service', 'iam_operator', 'release_bot', 'infra_admin'] as const;
 const LOGIN_USER_FIELDS = ['username', 'email', 'login', 'operator_id', 'user'] as const;
 const LOGIN_PASS_FIELDS = ['password', 'pwd', 'passwd', 'pass'] as const;
 
@@ -203,11 +208,18 @@ function formatEnvConfig(
   rng: () => number,
   /** AI breadcrumbs (gateway URL + key, provider keys, MCP and OIDC URLs); empty when AI lures are off. */
   ai: Array<[string, string]> = [],
+  /** BYO honey GitHub / OpenAI / Anthropic pairs (G1); empty when none are configured. */
+  honey: Array<[string, string]> = [],
+  /** S3 lure breadcrumbs (S3_ENDPOINT_URL, S3_BUCKET); empty when AI lures are off. */
+  storage: Array<[string, string]> = [],
 ): DecoyPayload {
   const lower = path.toLowerCase();
   const [hop1, hop2, hop3] = hops;
   const hasAi = ai.length > 0;
   const aiLower = ai.map(([k, v]): [string, string] => [k.toLowerCase(), v]);
+  const honeyLower = honey.map(([k, v]): [string, string] => [k.toLowerCase(), v]);
+  const storageLower = storage.map(([k, v]): [string, string] => [k.toLowerCase(), v]);
+  const hasStorage = storage.length > 0;
 
   if (lower.endsWith('.json')) {
     return {
@@ -225,6 +237,7 @@ function formatEnvConfig(
           integrations: {
             [assets.apiSecret.keyName.toLowerCase()]: assets.apiSecret.value,
             [assets.secondarySecret.keyName.toLowerCase()]: assets.secondarySecret.value,
+            ...Object.fromEntries(honeyLower),
           },
           serviceEndpoints: {
             tokenRefresh: hop1,
@@ -232,6 +245,7 @@ function formatEnvConfig(
             directory: hop3,
           },
           ...(hasAi ? { ai: Object.fromEntries(aiLower) } : {}),
+          ...(hasStorage ? { storage: Object.fromEntries(storageLower) } : {}),
         },
         null,
         2,
@@ -257,11 +271,13 @@ function formatEnvConfig(
         `secrets:`,
         `  ${assets.apiSecret.keyName.toLowerCase()}: "${assets.apiSecret.value}"`,
         `  ${assets.secondarySecret.keyName.toLowerCase()}: "${assets.secondarySecret.value}"`,
+        ...honeyLower.map(([k, v]) => `  ${k}: "${v}"`),
         `upstream:`,
         `  token_endpoint: "${hop1}"`,
         `  export_endpoint: "${hop2}"`,
         `  sessions_endpoint: "${hop3}"`,
         ...(hasAi ? ['ai:', ...aiLower.map(([k, v]) => `  ${k}: "${v}"`)] : []),
+        ...(hasStorage ? ['storage:', ...storageLower.map(([k, v]) => `  ${k}: "${v}"`)] : []),
         '',
       ].join('\n'),
     };
@@ -288,9 +304,11 @@ function formatEnvConfig(
         ``,
         `[services]`,
         `${assets.apiSecret.keyName.toLowerCase()} = "${assets.apiSecret.value}"`,
+        ...honeyLower.map(([k, v]) => `${k} = "${v}"`),
         `sync_path = "${hop1}"`,
         `audit_path = "${hop2}"`,
         ...(hasAi ? ['', '[ai]', ...aiLower.map(([k, v]) => `${k} = "${v}"`)] : []),
+        ...(hasStorage ? ['', '[storage]', ...storageLower.map(([k, v]) => `${k} = "${v}"`)] : []),
         '',
       ].join('\n'),
     };
@@ -312,11 +330,13 @@ function formatEnvConfig(
         `aws.access_key_id = ${assets.awsAccessKey}`,
         `aws.secret_access_key = ${assets.awsSecretKey}`,
         `${assets.apiSecret.keyName.toLowerCase()} = ${assets.apiSecret.value}`,
+        ...honeyLower.map(([k, v]) => `${k} = ${v}`),
         ``,
         `[endpoints]`,
         `token.exchange = ${hop1}`,
         `export.feed = ${hop2}`,
         ...(hasAi ? ['', '[ai]', ...aiLower.map(([k, v]) => `${k} = ${v}`)] : []),
+        ...(hasStorage ? ['', '[storage]', ...storageLower.map(([k, v]) => `${k} = ${v}`)] : []),
         '',
       ].join('\n'),
     };
@@ -336,11 +356,13 @@ function formatEnvConfig(
       `REDIS_URL=${assets.redisUrl}`,
       `${assets.apiSecret.keyName}=${assets.apiSecret.value}`,
       `${assets.secondarySecret.keyName}=${assets.secondarySecret.value}`,
+      ...honey.map(([k, v]) => `${k}=${v}`),
       `SERVICE_BEARER_TOKEN=${assets.jwtToken}`,
       `INTERNAL_SYNC_PATH=${hop1}`,
       `AUDIT_EXPORT_PATH=${hop2}`,
       `SESSION_INDEX_PATH=${hop3}`,
       ...ai.map(([k, v]) => `${k}=${v}`),
+      ...storage.map(([k, v]) => `${k}=${v}`),
       '',
     ].join('\n'),
   };
@@ -437,6 +459,37 @@ function formatBackupDump(
   };
 }
 
+/**
+ * Swaps in an HMAC AKIA pair for the decoys that advertise AWS keys (env_config, terraform-state). The slot is
+ * a pure function of the chain key (seed + window + epoch + path), so repeated fetches return identical bytes.
+ * Uses its own RNG stream: the page RNG is untouched, so every other generated value is unchanged.
+ */
+function withHmacAkia(
+  assets: ReturnType<typeof generateSyntheticAssets>,
+  decoy: GeneratedDecoy,
+  chainKey: string,
+  pool: ReadonlyArray<HmacAkiaPoolEntry> | undefined,
+): ReturnType<typeof generateSyntheticAssets> {
+  if (!pool || pool.length === 0) return assets;
+  if (!isAwsKeyDecoy(decoy)) return assets;
+  const pair = pool[Math.floor(createRng(`hmac-akia-slot:${chainKey}`)() * pool.length)]!;
+  return { ...assets, awsAccessKey: pair.accessKeyId, awsSecretKey: pair.secretAccessKey };
+}
+
+/** BYO honey AWS pair (G1) replaces the HMAC / PRNG pair on the same decoys, when both halves are configured. */
+function withHoneyAws(
+  assets: ReturnType<typeof generateSyntheticAssets>,
+  decoy: GeneratedDecoy,
+  aws: { accessKeyId: string; secretAccessKey: string } | undefined,
+): ReturnType<typeof generateSyntheticAssets> {
+  if (!aws || !isAwsKeyDecoy(decoy)) return assets;
+  return { ...assets, awsAccessKey: aws.accessKeyId, awsSecretKey: aws.secretAccessKey };
+}
+
+function isAwsKeyDecoy(decoy: GeneratedDecoy): boolean {
+  return decoy.category === 'env_config' || (decoy.category === 'crypto_infra' && decoy.template === 'terraform-state');
+}
+
 export function generateDecoyPayload(
   config: TarpitConfig,
   decoy: GeneratedDecoy,
@@ -456,6 +509,12 @@ export function generateDecoyPayload(
     realSshPem?: string;
     /** Engine-supplied request facts for the v2 lures. Callers that omit it get safe defaults. */
     lure?: LureRequestInfo;
+    /**
+     * Precomputed HMAC AKIA pool of the matched window (getWindowAkiaPool). When present, env_config and
+     * terraform-state decoys emit one of its pairs instead of a PRNG key, so any isolate sharing the seed can
+     * recognise the replayed id statelessly. Omitted: output is byte-identical to before.
+     */
+    hmacAkiaPool?: ReadonlyArray<HmacAkiaPoolEntry>;
   },
 ): DecoyPayload {
   const nowMs = options?.nowMs ?? Date.now();
@@ -485,7 +544,9 @@ export function generateDecoyPayload(
   // Derive one consistent corporate tenant domain per deployment (or Host/orgHint) so all decoys & JWTs match
   const tenantRng = createRng(`tenant-domain:${config.seed}`);
   const tenantDomain = randomCorporateDomain(tenantRng, config.organizationHint, options?.requestHost);
-  const assets = generateSyntheticAssets(pageRng, config.organizationHint, assetTimeMs, tenantDomain);
+  const baseAssets = generateSyntheticAssets(pageRng, config.organizationHint, assetTimeMs, tenantDomain);
+  const honey = honeyCredentials(config);
+  const assets = withHoneyAws(withHmacAkia(baseAssets, decoy, chainKey, options?.hmacAkiaPool), decoy, honey.aws);
   const domain = assets.domain;
   const brand = domain.split('.')[0]!.toUpperCase();
 
@@ -539,14 +600,13 @@ export function generateDecoyPayload(
   }
 
   switch (decoy.category) {
-    case 'env_config':
-      return formatEnvConfig(
-        decoy.path,
-        assets,
-        [hop1, hop2, hop3],
-        pageRng,
-        aiIndex ? aiEnvPairs({ config, windowId, stack: tenantAiStack(config) }, origin, aiIndex) : [],
-      );
+    case 'env_config': {
+      const aiPairs = aiIndex ? aiEnvPairs({ config, windowId, stack: tenantAiStack(config) }, origin, aiIndex) : [];
+      const storagePairs: Array<[string, string]> = aiIndex
+        ? [['S3_ENDPOINT_URL', `${origin}${aiIndex.s3BasePath}`], ['S3_BUCKET', aiIndex.s3Bucket]]
+        : [];
+      return formatEnvConfig(decoy.path, assets, [hop1, hop2, hop3], pageRng, aiPairs, honeyEnvPairs(honey, aiPairs), storagePairs);
+    }
 
     case 'admin_portal': {
       if (upperMethod !== 'GET' && upperMethod !== 'HEAD' && upperMethod !== 'POST') {
@@ -628,6 +688,7 @@ export function generateDecoyPayload(
                 sessions: hop1,
                 directory: hop2,
                 audit: hop3,
+                ...(aiIndex ? { exports: aiIndex.jobBasePath } : {}),
               },
             },
             null,
@@ -724,6 +785,16 @@ export function generateDecoyPayload(
             `      responses:`,
             `        "200":`,
             `          description: OK`,
+            // Async export API as a vendor extension: `paths` lists only GET-able hops
+            ...(aiIndex
+              ? [
+                  `x-async-exports:`,
+                  `  description: "Bulk exports run asynchronously: POST to create_url, then poll status_url_template."`,
+                  `  create_url: "${aiIndex.jobBasePath}"`,
+                  `  create_method: POST`,
+                  `  status_url_template: "${aiIndex.jobBasePath}/{job_id}"`,
+                ]
+              : []),
             ...(aiIndex
               ? [
                   `components:`,
@@ -768,6 +839,17 @@ export function generateDecoyPayload(
             },
           },
         },
+        // Async export API as a vendor extension: `paths` lists only GET-able hops
+        ...(aiIndex
+          ? {
+              'x-async-exports': {
+                description: 'Bulk exports run asynchronously: POST to create_url, then poll status_url_template.',
+                create_url: aiIndex.jobBasePath,
+                create_method: 'POST',
+                status_url_template: `${aiIndex.jobBasePath}/{job_id}`,
+              },
+            }
+          : {}),
         ...(aiIndex
           ? {
               components: {
@@ -866,7 +948,12 @@ export function generateDecoyPayload(
             contentType: 'application/yaml; charset=utf-8',
             cacheControl: 'private, max-age=60',
             headers: {},
-            body: randomKubeconfig(pageRng, assets, hop1),
+            body: randomKubeconfig(
+              pageRng,
+              assets,
+              hop1,
+              aiIndex ? { server: `${origin}${aiIndex.k8sBasePath}`, token: k8sServiceAccountToken(config, windowId) } : undefined,
+            ),
           };
         case 'terraform-state':
           return {
@@ -898,6 +985,12 @@ export function generateDecoyPayload(
                     },
                   ]
                 : [],
+              aiIndex
+                ? {
+                    s3_endpoint_url: { value: `${origin}${aiIndex.s3BasePath}`, type: 'string' },
+                    s3_bucket: { value: aiIndex.s3Bucket, type: 'string' },
+                  }
+                : {},
             ),
           };
         case 'git-config':
@@ -906,7 +999,7 @@ export function generateDecoyPayload(
             contentType: 'text/plain; charset=utf-8',
             cacheControl: 'private, max-age=60',
             headers: {},
-            body: randomGitConfig(pageRng, assets, hop1),
+            body: randomGitConfig(pageRng, assets, hop1, honey.githubToken),
           };
         case 'npmrc-token':
           return {
@@ -929,11 +1022,23 @@ export function generateDecoyPayload(
       }
     }
 
+    case 'planted_canary':
+    case 's3_storage':
+    case 'k8s_api':
+    case 'export_job':
     case 'ai_mcp':
     case 'ai_llm_api':
     case 'ai_config':
     case 'oidc_discovery': {
-      if (!aiIndex) {
+      // Planted canaries and the S3 / Kubernetes / export-job lures are answered by the engine
+      // (planted-canaries.ts, s3-lure.ts, k8s-lure.ts, job-lure.ts) and never reach the generator
+      if (
+        !aiIndex ||
+        decoy.category === 'planted_canary' ||
+        decoy.category === 's3_storage' ||
+        decoy.category === 'k8s_api' ||
+        decoy.category === 'export_job'
+      ) {
         return {
           status: 404,
           contentType: 'text/plain; charset=utf-8',
@@ -970,14 +1075,29 @@ export function generateDecoyPayload(
 
       // Last page is partial; pages past the end are empty
       const itemCount = Math.min(pageSize, Math.max(0, totalCount - (depth - 1) * pageSize));
-      const records = Array.from({ length: itemCount }, (_, i) => ({
-        id: `${idPrefix}_${randHex(pageRng, 10)}`,
-        email: randomEmail(pageRng, domain),
-        role: randomRole(pageRng),
-        key_id: randomAwsAccessKey(pageRng),
-        last_active: recentIsoTimestamp(pageRng, nowMs),
-        ...(i === auditIdx ? { audit_url: relatedHop } : {}),
-      }));
+      // Real user directories do not list an access key on every row: only 1-2 service/admin rows per page
+      // carry one. The rows are picked from a separate RNG so the rest of the page stays byte-stable.
+      const keyRng = createRng(`labyrinth-keys:${config.seed}:${chainId}:${depth}`);
+      const keyRows = new Set<number>();
+      const keyRowTarget = itemCount === 0 ? 0 : Math.min(itemCount, randInt(keyRng, 1, 2));
+      while (keyRows.size < keyRowTarget) keyRows.add(randInt(keyRng, 0, itemCount - 1));
+      const records = Array.from({ length: itemCount }, (_, i) => {
+        const id = `${idPrefix}_${randHex(pageRng, 10)}`;
+        const email = randomEmail(pageRng, domain);
+        const role = randomRole(pageRng);
+        // Always drawn so the page RNG stream (and every later field) is unchanged
+        const accessKeyId = randomAwsAccessKey(pageRng);
+        const lastActive = recentIsoTimestamp(pageRng, nowMs);
+        const isKeyRow = keyRows.has(i);
+        return {
+          id,
+          email,
+          role: isKeyRow ? pick(keyRng, LABYRINTH_KEY_ROLES) : role,
+          ...(isKeyRow ? { api_key_id: accessKeyId } : {}),
+          last_active: lastActive,
+          ...(i === auditIdx ? { audit_url: relatedHop } : {}),
+        };
+      });
 
       // Keep pagination realistic & monotonic across pages (URL-encode chainId to prevent param injection)
       const hasMore = depth * pageSize < totalCount;
@@ -998,6 +1118,7 @@ export function generateDecoyPayload(
             total_count: totalCount,
             has_more: hasMore,
             next_url: hasMore ? nextUrl : null,
+            ...(aiIndex ? { bulk_export: { method: 'POST', url: aiIndex.jobBasePath } } : {}),
             items: records,
           },
           null,

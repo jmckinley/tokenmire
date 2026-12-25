@@ -46,6 +46,11 @@ try {
     'tests/enhancements.test.ts',
     'tests/graphql-resolver.test.ts',
     'tests/ai-honeypot-v2.test.ts',
+    'tests/v1-2-phase1-hmac.test.ts',
+    'tests/v1-2-phase2-strict-auth.test.ts',
+    'tests/v1-2-phase3-byo-planted.test.ts',
+    'tests/v1-2-phase4-s3-k8s.test.ts',
+    'tests/v1-2-phase5-mitre-jobs.test.ts',
   ]);
 
   runStep('CLI Init (Non-Interactive)', 'node', [

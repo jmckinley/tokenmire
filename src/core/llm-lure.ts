@@ -16,6 +16,7 @@ import {
   stackProviders,
 } from './ai-canaries.ts';
 import { freshHex, jsonLure, methodNotAllowed } from './lure-context.ts';
+import { honeyCredentials } from './honey-credentials.ts';
 import type { LlmProvider, TenantAiStack } from './ai-canaries.ts';
 import type { DecoyPayload } from './decoy-responses.ts';
 import type { LureContext } from './lure-context.ts';
@@ -117,11 +118,20 @@ export function generateLlmPayload(ctx: LureContext): DecoyPayload {
 
 /** Slot 0 key for each provider in the stack, with the conventional env var name. */
 function providerKeys(ctx: Pick<LureContext, 'config' | 'windowId' | 'stack'>): Array<{ provider: LlmProvider; env: string; key: string }> {
-  return stackProviders(ctx.stack).map((provider) => ({
+  // BYO honey keys (G1) take the provider's slot when the tenant stack uses it, and are appended otherwise
+  const honey = honeyCredentials(ctx.config);
+  const byo: Partial<Record<LlmProvider, string>> = { openai: honey.openaiApiKey, anthropic: honey.anthropicApiKey };
+  const providers = stackProviders(ctx.stack);
+  const keys = providers.map((provider) => ({
     provider,
     env: providerEnvName(ctx.stack, provider),
-    key: llmCanaryKey(ctx.config.seed, ctx.windowId, provider, 0),
+    key: byo[provider] ?? llmCanaryKey(ctx.config.seed, ctx.windowId, provider, 0),
   }));
+  for (const provider of ['openai', 'anthropic'] as const) {
+    const key = byo[provider];
+    if (key && !providers.includes(provider)) keys.push({ provider, env: providerEnvName(ctx.stack, provider), key });
+  }
+  return keys;
 }
 
 /**

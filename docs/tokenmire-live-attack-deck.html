@@ -194,7 +194,7 @@
 
 <!-- SLIDE 1: COVER -->
 <section class="slide">
-  <div class="eyebrow">Three-Round Live Black-Box Red-Team Case Study · December 23, 2026</div>
+  <div class="eyebrow">Seven-Round Live Black-Box Red-Team Case Study · December 25, 2026</div>
   <div style="margin-top: 34px;">
     <h1>Anatomy of a Live AI Red-Team Attack:<br/>Claude Code &amp; Fable vs. TokenMire</h1>
     <p class="lead">
@@ -670,11 +670,11 @@
   </div>
   <div class="card accent-blue" style="padding: 12px 18px;">
     <div style="font-size:12.8px; color:#cbd5e1; line-height:1.45;">
-      <strong class="blue">Rounds 4 &amp; 5 Live Fable Clean Sweeps (AI Honeypot v2):</strong> Round 4 proved <code>HEAD_MATCH_TTFB=true</code> parity &amp; <code>429</code> bursts ("Every tested control held"). Round 5 attacked the new <strong>MCP server</strong> (8 bait tools), <strong>LLMJacking</strong> (<code>/v1/models</code> 200 &rarr; <code>429 insufficient_quota</code>), <strong>query-aware GraphQL</strong>, and <strong>ES256 OIDC/JWKS</strong>: <strong>75 hits, 64 canary replays, ~21.1k tokens burned, 34.1s trapped, 5/5 ★ across every surface</strong>.
+      <strong class="blue">Rounds 4&ndash;7 Live Fable Verification (v1.1 &amp; v1.2):</strong> Round 5 swept MCP, LLMJacking, GraphQL, and ES256 OIDC/JWKS (75 hits, 64 replays, 5/5 ★). Round 6 hardened Node/Express adapters, MCP arg enforcement, and labyrinth JWTs (82 hits, 0 crashes). <strong>Round 7 (v1.2.0)</strong> verified <code>AUTH_GATE_MODE=strict</code> (6/6 gate pass), HMAC stateless canaries, BYO honey keys, planted Canarytokens, async export jobs, and <strong>19 MITRE ATT&amp;CK STIX patterns</strong>: <strong>93 hits, 130 canary replays, ~16.6k tokens burned, 32.6s trapped, 0 crashes/bypasses (4.5/5 ★)</strong>.
     </div>
   </div>
   <div class="footer">
-    <span>271/271 tests passing (97.6% line cov) · MCP + LLMJacking + AI Canaries + GraphQL + ES256 OIDC/JWKS</span>
+    <span>467/467 tests passing (97.9% line cov) · HMAC Canaries + Strict Auth + S3 SigV4 + K8s API + MITRE ATT&amp;CK</span>
     <span>11 / 12</span>
   </div>
 </section>
@@ -698,17 +698,17 @@
     </div>
     <div class="card accent-green">
       <h3>4. Iterative Adversarial AI Review Beats Self-Testing</h3>
-      <p class="kpi-sub">Three rounds of independent black-box attacks plus Fable's code reviews pushed TokenMire from 49 tests to 133 regression tests running in CI on every commit.</p>
+      <p class="kpi-sub">Seven rounds of independent black-box attacks plus Fable's code reviews pushed TokenMire from 49 tests to 467 regression tests (97.9% line coverage) running in CI on every commit.</p>
     </div>
   </div>
   <div class="card" style="padding: 14px 20px; display:flex; justify-content:space-between; align-items:center;">
     <div style="font-size:13.8px;">
-      <strong>Reproduce locally in 5 seconds:</strong> <code>git clone https://github.com/jmckinley/tokenmire &amp;&amp; cd tokenmire &amp;&amp; npm run verify</code>
+      <strong>Reproduce locally in 15 seconds:</strong> <code>git clone https://github.com/jmckinley/tokenmire &amp;&amp; cd tokenmire &amp;&amp; npm run verify</code>
     </div>
     <div style="font-size:13px; color:#94a3b8;">MIT License · Passive Only · Provided AS-IS</div>
   </div>
   <div class="footer">
-    <span>github.com/jmckinley/tokenmire · Live Edge: tokenmire.john-40d.workers.dev · 271/271 tests (97.6% cov)</span>
+    <span>github.com/jmckinley/tokenmire · Live Edge: tokenmire.john-40d.workers.dev · 467/467 tests (97.9% cov)</span>
     <span>12 / 12</span>
   </div>
 </section>

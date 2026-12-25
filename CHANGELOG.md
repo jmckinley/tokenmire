@@ -2,6 +2,22 @@
 
 All notable changes to **TokenMire** are documented in this file.
 
+## [1.2.0] - 2026-12-24
+
+### Added
+- **HMAC canaries & strict auth gate:** stateless HMAC-derived AWS `AKIA` pool keys verifiable on any isolate with zero KV. `AUTH_GATE_MODE=strict` accepts only credentials TokenMire can verify; `AUTH_GATE_GRAPHQL` (`auto`/`true`/`false`) gates GraphQL behind a credential.
+- **BYO honey credentials:** `HONEY_AWS_ACCESS_KEY_ID` + `HONEY_AWS_SECRET_ACCESS_KEY`, `HONEY_GITHUB_TOKEN`, `HONEY_OPENAI_API_KEY`, `HONEY_ANTHROPIC_API_KEY` are embedded in matching decoys and detected on any route. Raw values are scrubbed from telemetry.
+- **Planted canaries:** `tokenmire mint-canary --type <mcp|kubeconfig|webhook|s3|env>` mints never-expiring, HMAC-tagged files to plant in repos, wikis or laptops. Any request to their trigger URL is `CRITICAL`.
+- **Infrastructure lures:** a SigV4-verified S3-compatible bucket, a kube-apiserver behind the `.kube/config` decoy, and a stateless async export-job API (`POST` queues, `GET <job_id>` polls queued, then processing, then completed, then `410`).
+- **MITRE ATT&CK (v16) + MITRE Engage enrichment** on every event, carried in CEF, ECS, OCSF and STIX 2.1 (attack-pattern SDOs and relationships).
+- **IOC feed filters:** `/_tarpit/siem/ioc?min_severity=&canary_only=&ttl_sec=`.
+- **`doctor --compare <url>`:** diffs your origin's response headers against a decoy's so mirrored headers match.
+
+### Fixed (pre-release review)
+- Job-lure severity is now a floor, not a pin. Bursty or known-agent `POST`s and forged-id probes escalate to `critical` like any other lure. Valid polls stay passive `medium`, and expired (`410`) ids are no longer treated as passive polls.
+- Job ids carry a fresh random nonce, so two jobs queued in the same second never share an id.
+- The IOC feed fails closed. Unrecognised `min_severity`, `canary_only` or `ttl_sec` values return `400 {"error":"invalid_query_param"}` instead of the widest feed. `ttl_sec` is capped at 604800 (7 days).
+
 ## [1.1.0] - 2026-12-23
 
 ### Added

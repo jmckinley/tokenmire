@@ -344,22 +344,22 @@ export function randomTlsPrivateKey(rng: Rng): string {
 }
 
 /**
- * Generates a realistic Kubernetes kubeconfig YAML with cluster CA, service token JWT, and server endpoint.
+ * Generates a realistic Kubernetes kubeconfig YAML: cluster server, context and service-account token.
+ *
+ * No certificate-authority-data: a random blob is not a parseable certificate (kubectl rejects the whole
+ * file), and the proxied server below is a public https origin, so the system trust store applies, exactly
+ * like a Rancher / Teleport kubeconfig. With `proxy` (AI lures on) the server is the Kubernetes API lure and
+ * the token is one it accepts; without it, the tenant's API hostname on 443 and the synthetic JWT.
  */
 export function randomKubeconfig(
-  rng: Rng,
+  _rng: Rng,
   assets: SyntheticAssetBundle,
   hop1: string,
+  proxy?: { server: string; token: string },
 ): string {
   const orgSlug = assets.domain.split('.')[0]!;
   const clusterName = `${orgSlug}-${assets.region}-eks`;
-  const fakeCertPem = [
-    '-----BEGIN CERTIFICATE-----',
-    wrapPemBody(bytesToBase64(randomBytes(rng, 520)), 64),
-    '-----END CERTIFICATE-----',
-    '',
-  ].join('\n');
-  const fakeCa = bytesToBase64(new TextEncoder().encode(fakeCertPem));
+  const server = proxy?.server ?? `https://k8s-${assets.region}.${assets.domain}`;
   return [
     'apiVersion: v1',
     'kind: Config',
@@ -367,8 +367,7 @@ export function randomKubeconfig(
     'clusters:',
     `  - name: ${clusterName}`,
     '    cluster:',
-    `      certificate-authority-data: ${fakeCa}`,
-    `      server: https://k8s-${assets.region}.${assets.domain}:6443`,
+    `      server: ${server}`,
     'contexts:',
     `  - name: ${clusterName}`,
     '    context:',
@@ -378,7 +377,7 @@ export function randomKubeconfig(
     'users:',
     `  - name: ${orgSlug}-deployer`,
     '    user:',
-    `      token: ${assets.jwtToken}`,
+    `      token: ${proxy?.token ?? assets.jwtToken}`,
     `# Internal token refresh path: ${hop1}`,
     '',
   ].join('\n');
@@ -394,6 +393,8 @@ export function randomTerraformState(
   hop1: string,
   /** Extra resources appended after the built-in ones (drawn from other RNGs, so existing values never move). */
   extraResources: object[] = [],
+  /** Extra outputs appended after the built-in ones (e.g. the S3 lure endpoint when AI lures are on). */
+  extraOutputs: Record<string, { value: string; type: string }> = {},
 ): string {
   const orgSlug = assets.domain.split('.')[0]!;
   const dbPass = randAlnum(rng, 28);
@@ -406,6 +407,7 @@ export function randomTerraformState(
       outputs: {
         internal_sync_endpoint: { value: hop1, type: 'string' },
         primary_bucket: { value: `${orgSlug}-prod-artifacts-${assets.region}`, type: 'string' },
+        ...extraOutputs,
       },
       resources: [
         {
@@ -459,9 +461,12 @@ export function randomGitConfig(
   rng: Rng,
   assets: SyntheticAssetBundle,
   hop1: string,
+  /** BYO honey token; the synthetic token is still drawn so every other value stays byte-identical. */
+  tokenOverride?: string,
 ): string {
   const orgSlug = assets.domain.split('.')[0]!;
-  const gitToken = randomChecksummedToken(rng, 'ghp_');
+  const syntheticToken = randomChecksummedToken(rng, 'ghp_');
+  const gitToken = tokenOverride ?? syntheticToken;
   const repo = pick(rng, ['platform-core', 'billing-api', 'infra-ops', 'internal-portal', 'payments-svc']);
   return [
     '[core]',

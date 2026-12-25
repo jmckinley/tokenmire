@@ -1,9 +1,21 @@
 import type { AlertSeverity, AttackerSessionSummary, CanaryArtifact, SiemFormat, TarpitConfig, TarpitEvent } from './types.ts';
 import { createRng, hashString, randHex } from './prng.ts';
+import {
+  MITRE_ATTACK_VERSION,
+  MITRE_TACTIC_IDS,
+  MITRE_TECHNIQUES,
+  mitreOf,
+  parentTechniqueId,
+  parentTechniqueName,
+  subTechniqueName,
+  techniqueUrl,
+} from './mitre.ts';
+import type { MitreAttackTechnique } from './types.ts';
 
 export type { SiemFormat };
 
-const PRODUCT_VERSION = '1.0.0';
+/** Product version stamped into CEF headers and OCSF metadata (matches package.json from v1.2.0). */
+export const PRODUCT_VERSION = '1.2.0';
 const STIX_STATIC_CREATED = '2026-01-01T00:00:00.000Z';
 
 const SEVERITY_RANK: Record<AlertSeverity, number> = {
@@ -27,6 +39,7 @@ export function formatCefEvent(event: TarpitEvent): string {
   const cefSeverity = event.severity === 'critical' ? 9 : event.severity === 'high' ? 7 : 4;
   const sigId = cefEscape(event.triggerReason);
   const name = cefEscape(`TokenMire Trap Hit (${event.category})`);
+  const mitre = mitreOf(event).mitreAttack;
 
   const extensions = [
     `src=${cefExtEscape(event.ip)}`,
@@ -44,6 +57,8 @@ export function formatCefEvent(event: TarpitEvent): string {
     `cs1Label=DecoyCategory`,
     `cs2=${cefExtEscape(event.artexIndicators.join(',') || 'none')}`,
     `cs2Label=ArtexIndicators`,
+    // cs5 / cs6 stay AgentProtocol (their established contract); MITRE ATT&CK ids ride in cs4
+    ...(mitre.length > 0 ? [`cs4=${cefExtEscape(mitre.map((t) => t.id).join(','))}`, `cs4Label=MitreAttack`] : []),
     ...(event.agentProtocol
       ? [
           `cs5=${cefExtEscape(`${event.agentProtocol.kind}:${event.agentProtocol.method ?? event.agentProtocol.operation ?? '-'}`)}`,
@@ -63,6 +78,7 @@ export function formatCefEvent(event: TarpitEvent): string {
  */
 export function formatEcsEvent(event: TarpitEvent): Record<string, unknown> {
   const hasIp = event.ip !== 'unknown';
+  const mitre = mitreOf(event);
   const ipType = event.ip.includes(':') ? 'ipv6-addr' : 'ipv4-addr';
   return {
     '@timestamp': event.timestamp,
@@ -85,6 +101,7 @@ export function formatEcsEvent(event: TarpitEvent): Record<string, unknown> {
     user_agent: { original: event.userAgent },
     threat: {
       framework: 'MITRE ATT&CK',
+      ...ecsThreatFields(mitre.mitreAttack),
       indicator: {
         ...(hasIp ? { type: ipType, ip: event.ip } : {}),
         description: event.artexIndicators.join(', ') || 'Polymorphic decoy path hit',
@@ -98,8 +115,59 @@ export function formatEcsEvent(event: TarpitEvent): Record<string, unknown> {
       indicators: event.artexIndicators,
       session: event.session,
     },
-    ...(event.agentProtocol ? { tokenmire: { agent_protocol: event.agentProtocol } } : {}),
+    tokenmire: {
+      ...(event.agentProtocol ? { agent_protocol: event.agentProtocol } : {}),
+      mitre_engage: mitre.mitreEngage,
+    },
   };
+}
+
+const unique = <T>(values: readonly T[]): T[] => [...new Set(values)];
+
+/**
+ * ECS 8.x threat.* technique fields: threat.technique.* holds parent techniques, threat.technique.subtechnique.*
+ * the sub-techniques (ECS models them separately), threat.tactic.* the tactics. All are keyword arrays.
+ */
+function ecsThreatFields(techniques: readonly MitreAttackTechnique[]): Record<string, unknown> {
+  if (techniques.length === 0) return {};
+  const subs = techniques.filter((t) => t.id.includes('.'));
+  const parents = unique(techniques.map((t) => parentTechniqueId(t.id)));
+  const parentName = (id: string) => parentTechniqueName(techniques.find((t) => parentTechniqueId(t.id) === id)!.name);
+  const tactics = unique(techniques.map((t) => t.tactic));
+  return {
+    technique: {
+      id: parents,
+      name: parents.map(parentName),
+      reference: parents.map(techniqueUrl),
+      ...(subs.length > 0
+        ? {
+            subtechnique: {
+              id: subs.map((t) => t.id),
+              name: subs.map((t) => subTechniqueName(t.name) ?? t.name),
+              reference: subs.map((t) => techniqueUrl(t.id)),
+            },
+          }
+        : {}),
+    },
+    tactic: {
+      id: tactics.map((name) => MITRE_TACTIC_IDS[name] ?? ''),
+      name: tactics,
+      reference: tactics.map((name) => `https://attack.mitre.org/tactics/${MITRE_TACTIC_IDS[name] ?? ''}/`),
+    },
+  };
+}
+
+/** OCSF v1.3 MITRE ATT&CK objects (finding_info.attacks), one per technique. */
+function ocsfAttacks(techniques: readonly MitreAttackTechnique[]): Array<Record<string, unknown>> {
+  return techniques.map((t) => {
+    const sub = t.id.includes('.');
+    return {
+      version: MITRE_ATTACK_VERSION,
+      tactic: { uid: MITRE_TACTIC_IDS[t.tactic] ?? '', name: t.tactic },
+      technique: { uid: parentTechniqueId(t.id), name: parentTechniqueName(t.name) },
+      ...(sub ? { sub_technique: { uid: t.id, name: subTechniqueName(t.name) ?? t.name } } : {}),
+    };
+  });
 }
 
 export function formatNdjson(events: readonly TarpitEvent[]): string {
@@ -126,6 +194,7 @@ export function formatOcsfEvent(event: TarpitEvent): Record<string, unknown> {
   const severityCaption = event.severity === 'critical' ? 'Critical' : event.severity === 'high' ? 'High' : 'Medium';
   const confidenceId = event.aiAgentScore >= 70 ? 3 : event.aiAgentScore >= 40 ? 2 : 1;
   const hasIp = event.ip !== 'unknown';
+  const mitre = mitreOf(event);
   const srcEndpoint: Record<string, unknown> = {
     ...(hasIp ? { ip: event.ip } : {}),
     ...(event.fingerprint?.asn ? { autonomous_system: { number: event.fingerprint.asn, name: event.fingerprint.asOrg } } : {}),
@@ -165,6 +234,7 @@ export function formatOcsfEvent(event: TarpitEvent): Record<string, unknown> {
         type_id: 1,
         type: 'Rule',
       },
+      ...(mitre.mitreAttack.length > 0 ? { attacks: ocsfAttacks(mitre.mitreAttack) } : {}),
     },
     evidences: [
       {
@@ -175,6 +245,8 @@ export function formatOcsfEvent(event: TarpitEvent): Record<string, unknown> {
     observables: [
       ...(hasIp ? [{ name: 'evidences.src_endpoint.ip', type_id: 2, type: 'IP Address', value: event.ip }] : []),
       ...(event.fingerprint?.ja4 ? [{ name: 'tls.ja4', type_id: 30, type: 'Fingerprint', value: event.fingerprint.ja4 }] : []),
+      // OCSF has no ATT&CK observable type: technique ids are carried as type_id 99 (Other)
+      ...mitre.mitreAttack.map((t) => ({ name: 'finding_info.attacks.technique.uid', type_id: 99, type: 'Other', value: t.id })),
     ],
     unmapped: {
       ai_agent_score: event.aiAgentScore,
@@ -182,6 +254,7 @@ export function formatOcsfEvent(event: TarpitEvent): Record<string, unknown> {
       inter_request_ms: event.interRequestMs,
       burst_count_2s: event.burstCount2s,
       session: event.session,
+      mitre_engage: mitre.mitreEngage,
       ...(event.agentProtocol ? { agent_protocol: event.agentProtocol } : {}),
     },
   };
@@ -197,13 +270,36 @@ function deterministicUuid(seed: string): string {
   return `${randHex(rng, 8)}-${randHex(rng, 4)}-4${randHex(rng, 3)}-a${randHex(rng, 3)}-${randHex(rng, 12)}`;
 }
 
+/** STIX kill-chain phase name of an ATT&CK tactic ("Credential Access" -> "credential-access"). */
+function killChainPhase(tactic: string): string {
+  return tactic.toLowerCase().replace(/[^a-z]+/g, '-');
+}
+
+/** One STIX 2.1 attack-pattern SDO per ATT&CK technique, with its mitre-attack external reference. */
+function attackPatternSdo(id: string, name: string, tactic?: string): Record<string, unknown> {
+  return {
+    type: 'attack-pattern',
+    spec_version: '2.1',
+    id: `attack-pattern--${deterministicUuid(id)}`,
+    created: STIX_STATIC_CREATED,
+    modified: STIX_STATIC_CREATED,
+    name,
+    ...(id.includes('.') ? { x_mitre_is_subtechnique: true } : {}),
+    external_references: [{ source_name: 'mitre-attack', external_id: id, url: techniqueUrl(id) }],
+    ...(tactic ? { kill_chain_phases: [{ kill_chain_name: 'mitre-attack', phase_name: killChainPhase(tactic) }] } : {}),
+  };
+}
+
 /**
- * Generates a STIX 2.1 Threat Intelligence Bundle containing IPv4/IPv6 Indicators,
- * MITRE ATT&CK Attack Patterns (T1595, T1110, T1552), and Relationships for MISP, OpenCTI, Sentinel TI.
+ * Generates a STIX 2.1 Threat Intelligence Bundle containing IPv4/IPv6 Indicators, MITRE ATT&CK
+ * attack-pattern SDOs (every technique TokenMire maps, see mitre.ts, plus the T1595 / T1110 / T1552 parents)
+ * and "indicates" Relationships for MISP, OpenCTI, Sentinel TI. With `events`, each indicator is related to
+ * the techniques actually observed from its IP; otherwise to one parent technique from its session counters.
  */
 export function formatStixBundle(
   sessions: readonly AttackerSessionSummary[],
   nowIso = new Date().toISOString(),
+  events?: readonly TarpitEvent[],
 ): Record<string, unknown> {
   const objects: Array<Record<string, unknown>> = [];
 
@@ -218,24 +314,31 @@ export function formatStixBundle(
     identity_class: 'system',
   });
 
-  const attackPatterns = [
-    { key: 'T1595', name: 'Active Scanning (Autonomous AI Recon)' },
-    { key: 'T1110', name: 'Brute Force / Credential Submission' },
-    { key: 'T1552', name: 'Unsecured Credentials (Canary Replay)' },
+  // Parent techniques (stable ids since v1.0) followed by every mapped technique / sub-technique
+  const parents: Array<[string, string, string]> = [
+    ['T1595', 'Active Scanning', 'Reconnaissance'],
+    ['T1110', 'Brute Force', 'Credential Access'],
+    ['T1552', 'Unsecured Credentials', 'Credential Access'],
   ];
   const apIds = new Map<string, string>();
-  for (const ap of attackPatterns) {
-    const apId = `attack-pattern--${deterministicUuid(ap.key)}`;
-    apIds.set(ap.key, apId);
-    objects.push({
-      type: 'attack-pattern',
-      spec_version: '2.1',
-      id: apId,
-      created: STIX_STATIC_CREATED,
-      modified: STIX_STATIC_CREATED,
-      name: ap.name,
-      external_references: [{ source_name: 'mitre-attack', external_id: ap.key }],
-    });
+  for (const [id, name, tactic] of parents) {
+    const sdo = attackPatternSdo(id, name, tactic);
+    apIds.set(id, sdo.id as string);
+    objects.push(sdo);
+  }
+  for (const t of Object.values(MITRE_TECHNIQUES)) {
+    if (apIds.has(t.id)) continue;
+    const sdo = attackPatternSdo(t.id, t.name, t.tactic);
+    apIds.set(t.id, sdo.id as string);
+    objects.push(sdo);
+  }
+
+  const observedByIp = new Map<string, Set<string>>();
+  for (const e of events ?? []) {
+    if (e.ip === 'unknown') continue;
+    let set = observedByIp.get(e.ip);
+    if (!set) observedByIp.set(e.ip, (set = new Set<string>()));
+    for (const t of mitreOf(e).mitreAttack) set.add(t.id);
   }
 
   for (const s of sessions) {
@@ -264,18 +367,21 @@ export function formatStixBundle(
       labels: ['artex', 'agentic-offensive-framework', ...s.indicators],
     });
 
-    const targetTechnique = s.canaryReplays > 0 ? 'T1552' : s.credentialAttempts > 0 ? 'T1110' : 'T1595';
-    const targetApId = apIds.get(targetTechnique)!;
-    objects.push({
-      type: 'relationship',
-      spec_version: '2.1',
-      id: `relationship--${deterministicUuid(`${indId}:${targetApId}`)}`,
-      created: s.firstSeen,
-      modified: s.lastSeen,
-      relationship_type: 'indicates',
-      source_ref: indId,
-      target_ref: targetApId,
-    });
+    const observed = [...(observedByIp.get(s.ip) ?? [])].filter((id) => apIds.has(id));
+    const targets = observed.length > 0 ? observed : [s.canaryReplays > 0 ? 'T1552' : s.credentialAttempts > 0 ? 'T1110' : 'T1595'];
+    for (const technique of targets) {
+      const targetApId = apIds.get(technique)!;
+      objects.push({
+        type: 'relationship',
+        spec_version: '2.1',
+        id: `relationship--${deterministicUuid(`${indId}:${targetApId}`)}`,
+        created: s.firstSeen,
+        modified: s.lastSeen,
+        relationship_type: 'indicates',
+        source_ref: indId,
+        target_ref: targetApId,
+      });
+    }
   }
 
   return {
@@ -313,15 +419,40 @@ export function formatCanaryFeed(canaries: readonly CanaryArtifact[]): Record<st
   };
 }
 
+/** Operator filters for the pull IOC blocklist (/_tarpit/siem/ioc). */
+export interface IocFilterOptions {
+  /**
+   * Only canary-replayed sessions (use credential-bearing replays or WAF rate-limits; do not expose decoy
+   * paths in public img tags).
+   */
+  canaryOnly?: boolean;
+  /** Only IPs seen within the last ttlSec seconds (relative to nowMs). */
+  ttlSec?: number;
+  /** Clock for ttlSec (default Date.now()). */
+  nowMs?: number;
+}
+
+/**
+ * Newline-separated attacker IPs for WAF / firewall pull blocklists. Strictly passive: the operator's tooling
+ * pulls this feed; TokenMire never pushes a block anywhere.
+ */
 export function formatIocBlocklist(
   sessions: readonly AttackerSessionSummary[],
   minSeverity: AlertSeverity = 'medium',
   eventsByIp?: ReadonlyMap<string, AlertSeverity>,
+  filters: IocFilterOptions = {},
 ): string {
   const minRank = SEVERITY_RANK[minSeverity];
+  const nowMs = filters.nowMs ?? Date.now();
+  const ttlMs = filters.ttlSec !== undefined && filters.ttlSec > 0 ? filters.ttlSec * 1000 : undefined;
   const ips: string[] = [];
   for (const s of sessions) {
     if (s.ip === 'unknown') continue;
+    if (filters.canaryOnly && s.canaryReplays <= 0) continue;
+    if (ttlMs !== undefined) {
+      const last = Date.parse(s.lastSeen);
+      if (!Number.isFinite(last) || nowMs - last > ttlMs) continue;
+    }
     const hasStaticIndicator = s.indicators.some((i) => !i.startsWith('behavior:'));
     const fallbackSev: AlertSeverity =
       s.canaryReplays > 0 || s.credentialAttempts > 0 || hasStaticIndicator || s.hitCount >= 3 || s.labyrinthHits >= 2
@@ -335,6 +466,54 @@ export function formatIocBlocklist(
     }
   }
   return ips.join('\n') + (ips.length > 0 ? '\n' : '');
+}
+
+/** Upper bound accepted for ?ttl_sec= (7 days). */
+export const MAX_IOC_TTL_SEC = 7 * 86_400;
+
+/** Result of parsing the IOC feed query: the filters, or a 400-worthy validation error. */
+export type IocQueryResult =
+  | { ok: true; minSeverity: AlertSeverity; filters: IocFilterOptions }
+  | { ok: false; error: 'invalid_query_param'; message: string };
+
+const IOC_SEVERITIES: readonly AlertSeverity[] = ['medium', 'high', 'critical'];
+
+/**
+ * Parses the IOC feed query (?min_severity=, ?canary_only=, ?ttl_sec=). Fails closed: this feed is meant for
+ * automated blocking, so any present-but-unrecognised value is an error (400), never a silently wider feed.
+ * Absent params take their defaults (min_severity=medium, canary_only=false, no ttl).
+ *   min_severity: medium | high | critical (case-insensitive)
+ *   canary_only:  true | false | 1 | 0 (case-insensitive)
+ *   ttl_sec:      integer 1..MAX_IOC_TTL_SEC
+ */
+export function parseIocQuery(params: URLSearchParams): IocQueryResult {
+  const invalid = (message: string): IocQueryResult => ({ ok: false, error: 'invalid_query_param', message });
+
+  let minSeverity: AlertSeverity = 'medium';
+  const rawSev = params.get('min_severity');
+  if (rawSev !== null) {
+    const sev = rawSev.toLowerCase() as AlertSeverity;
+    if (!IOC_SEVERITIES.includes(sev)) return invalid('min_severity must be one of: medium, high, critical');
+    minSeverity = sev;
+  }
+
+  let canaryOnly = false;
+  const rawCanary = params.get('canary_only');
+  if (rawCanary !== null) {
+    const c = rawCanary.toLowerCase();
+    if (c === 'true' || c === '1') canaryOnly = true;
+    else if (c !== 'false' && c !== '0') return invalid('canary_only must be one of: true, false, 1, 0');
+  }
+
+  const filters: IocFilterOptions = { canaryOnly };
+  const rawTtl = params.get('ttl_sec');
+  if (rawTtl !== null) {
+    const ttl = /^\d{1,7}$/.test(rawTtl) ? Number(rawTtl) : NaN;
+    if (!(ttl >= 1 && ttl <= MAX_IOC_TTL_SEC)) return invalid(`ttl_sec must be an integer from 1 to ${MAX_IOC_TTL_SEC}`);
+    filters.ttlSec = ttl;
+  }
+
+  return { ok: true, minSeverity, filters };
 }
 
 /**

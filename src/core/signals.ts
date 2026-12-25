@@ -113,8 +113,19 @@ export class CanaryRegistry {
    */
   detectReplay(request: Request, url: URL, bodyText: string): CanaryArtifact[] {
     if (this.size === 0) return [];
+    return this.matchCandidates(extractReplayCandidates(request, url, bodyText));
+  }
+
+  /** True when nothing is registered (lets callers skip the candidate scan entirely). */
+  get isEmpty(): boolean {
+    return this.size === 0;
+  }
+
+  /** O(1)-per-candidate lookup over candidates the caller already extracted with extractReplayCandidates. */
+  matchCandidates(candidates: readonly string[]): CanaryArtifact[] {
+    if (this.size === 0) return [];
     const hits: CanaryArtifact[] = [];
-    for (const token of extractReplayCandidates(request, url, bodyText)) {
+    for (const token of candidates) {
       const artifact = this.highValueByValue.get(token) ?? this.bulkByValue.get(token);
       if (artifact) hits.push(artifact);
     }

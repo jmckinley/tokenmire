@@ -10,7 +10,15 @@ export type DecoyCategory =
   | 'ai_mcp'
   | 'ai_llm_api'
   | 'ai_config'
-  | 'oidc_discovery';
+  | 'oidc_discovery'
+  /** Non-rotating planted canarytoken (/_c/<kind>/<label>/<tag>) placed outside the site, e.g. in a repo. */
+  | 'planted_canary'
+  /** Tripwire-depth MinIO / Ceph S3-compatible lure (SigV4-verified), prefix-matched under LureIndex.s3BasePath. */
+  | 's3_storage'
+  /** Tripwire-depth proxied Kubernetes API lure, prefix-matched under LureIndex.k8sBasePath. */
+  | 'k8s_api'
+  /** Passive stateless async export job (POST to queue, GET to poll), prefix-matched under LureIndex.jobBasePath. */
+  | 'export_job';
 
 /** Policy for the fixed well-known lure paths (ROOT_LURE_PATHS). 'auto' claims them only when standalone. */
 export type RootLureMode = 'auto' | 'on' | 'off';
@@ -28,6 +36,14 @@ export type AlertSeverity = 'medium' | 'high' | 'critical';
 export type AiProvider = 'none' | 'gemini' | 'openai';
 export type SiemFormat = 'ndjson' | 'cef' | 'ecs' | 'ocsf';
 export type TarpitMode = 'tarpit' | 'stealth';
+/**
+ * How auth-gated lures judge a credential. 'permissive' (default) accepts any plausibly shaped credential;
+ * 'strict' accepts only credentials TokenMire can verify (our ES256 JWTs, stateless AI/gateway/MCP/HMAC-AKIA
+ * canaries, or session tokens/cookies registered locally or in KV).
+ */
+export type AuthGateMode = 'permissive' | 'strict';
+/** GraphQL auth gate: 'true' always, 'false' never, 'auto' when authGateMode is strict or tarpitMode is stealth. */
+export type AuthGateGraphqlMode = 'auto' | 'true' | 'false';
 export type CanaryType =
   | 'aws_access_key'
   | 'jwt_token'
@@ -44,7 +60,11 @@ export type CanaryType =
   | 'google_ai_key'
   | 'hf_token'
   | 'llm_gateway_key'
-  | 'mcp_token';
+  | 'mcp_token'
+  /** Seed + window derived Kubernetes service-account token from the .kube/config decoy (verified statelessly). */
+  | 'k8s_sa_token'
+  /** Operator-supplied real honey credential (BYO). Event values carry a masked hint only. */
+  | 'byo_honey_key';
 
 export interface CanaryArtifact {
   type: CanaryType;
@@ -132,6 +152,13 @@ export interface TarpitConfig {
   throttleAfterHits?: number;
   /** Require auth credentials on ALL labyrinth hops (default false: only '/secrets/' and '/credentials/' hops are gated). */
   authGateLabyrinth?: boolean;
+  /** Credential policy for auth-gated labyrinth hops and gated GraphQL (default 'permissive'). See AuthGateMode. */
+  authGateMode?: AuthGateMode;
+  /**
+   * Require a credential before GraphQL queries, mutations or introspection execute (default 'false').
+   * Unauthenticated POSTs get a 401 GraphQL error with extensions.code UNAUTHENTICATED.
+   */
+  authGateGraphql?: AuthGateGraphqlMode;
   /**
    * Operating preset. 'tarpit' (default) throttles decoys with TTFB + drip latency.
    * 'stealth' ("Silent Canary Mode") makes configFromEnv/mergeConfig default baseTtfbMs=0, dripDelayMs=0 and
@@ -159,6 +186,16 @@ export interface TarpitConfig {
    * 'auto' claims them only when the engine is standalone (no origin behind it); 'on' always; 'off' never.
    */
   rootLures?: RootLureMode;
+  /**
+   * BYO real honey credentials (all optional). Real-but-powerless keys whose provider-side use you already
+   * monitor. Embedded in matching decoys (env_config, terraform-state, .git/config, AI config files) and
+   * detected statelessly on decoy and real routes. Raw values never reach telemetry, the registry or KV.
+   */
+  honeyAwsAccessKeyId?: string;
+  honeyAwsSecretAccessKey?: string;
+  honeyGithubToken?: string;
+  honeyOpenaiApiKey?: string;
+  honeyAnthropicApiKey?: string;
 }
 
 /** Minimal Cloudflare Workers KV surface used for cross-isolate canary sharing. */
@@ -200,6 +237,19 @@ export interface AgentProtocolInfo {
   /** Masked foreign key plus 8 hex of its SHA-256. Never the full key. */
   foreignKeyHint?: string;
 }
+
+/** One MITRE ATT&CK (Enterprise) technique or sub-technique evidenced by an event. */
+export interface MitreAttackTechnique {
+  /** Technique id, e.g. "T1552.001". */
+  id: string;
+  /** ATT&CK name ("Parent: Sub-technique" for sub-techniques). */
+  name: string;
+  /** Primary ATT&CK tactic name, e.g. "Credential Access". */
+  tactic: string;
+}
+
+/** MITRE Engage strategic goal served by the deception. */
+export type MitreEngageGoal = 'Expose' | 'Elicit' | 'Affect';
 
 export interface AttackerSessionSummary {
   ip: string;
@@ -243,6 +293,10 @@ export interface TarpitEvent {
   triggerReason: string;
   capturedSnippet?: string;
   agentProtocol?: AgentProtocolInfo;
+  /** MITRE ATT&CK techniques this event evidences (see mitre.ts). Set by the engine. */
+  mitreAttack?: MitreAttackTechnique[];
+  /** MITRE Engage goals this engagement served. Set by the engine. */
+  mitreEngage?: MitreEngageGoal[];
   session: AttackerSessionSummary;
 }
 
@@ -282,6 +336,8 @@ export const DEFAULT_CONFIG: TarpitConfig = {
   siemPushFormat: 'ecs',
   throttleAfterHits: 1,
   authGateLabyrinth: false,
+  authGateMode: 'permissive',
+  authGateGraphql: 'false',
   tarpitMode: 'tarpit',
   headMatchTtfb: false,
   maxKvWritesPerIpPerMinute: 20,

@@ -40,6 +40,24 @@ THROTTLE_AFTER_HITS = "1"
 # Put AI_API_KEY in Wrangler secrets: `npx wrangler secret put AI_API_KEY`
 # AI agent lures (MCP server, OpenAI-compatible gateway, AI config decoys, OIDC discovery/JWKS). Default true.
 # ENABLE_AI_LURES = "true"
+# Credential policy for auth-gated labyrinth hops and gated GraphQL: "permissive" (default, any plausible
+# credential) or "strict" (only credentials TokenMire can verify: its JWTs, HMAC AKIA / AI canaries, sessions).
+# AUTH_GATE_MODE = "permissive"
+# Require a credential before GraphQL executes: "false" (default), "true", or "auto" (strict mode or stealth).
+# AUTH_GATE_GRAPHQL = "false"
+# BYO honey credentials (real but powerless keys you monitor provider-side): embedded in matching decoys and
+# detected on any route; raw values never reach telemetry. Set them as SECRETS, never here:
+#   npx wrangler secret put HONEY_AWS_ACCESS_KEY_ID
+#   npx wrangler secret put HONEY_AWS_SECRET_ACCESS_KEY
+#   npx wrangler secret put HONEY_GITHUB_TOKEN
+#   npx wrangler secret put HONEY_OPENAI_API_KEY
+#   npx wrangler secret put HONEY_ANTHROPIC_API_KEY
+# v1.2 infrastructure lures (on with ENABLE_AI_LURES): SigV4 S3 bucket, Kubernetes API, async export-job API,
+# all under seed-drawn paths (preview with `node src/cli.ts paths --seed <seed>`). Every event carries MITRE
+# ATT&CK + Engage enrichment in CEF / ECS / OCSF / STIX.
+# Planted canaries (files you plant elsewhere; any hit is CRITICAL), minted locally with the deployed seed:
+#   node src/cli.ts mint-canary --type <mcp|kubeconfig|webhook|s3|env> --label <name> --origin <https://...>
+# Check that decoy headers mirror your origin's: node src/cli.ts doctor --compare https://your-origin.example/
 # Root lure paths /v1/models, /v1/chat/completions, /mcp: "auto" (default) serves them only when UPSTREAM_ORIGIN
 # is unset, "on" always (only if your origin does not use these paths), "off" never.
 # ROOT_LURES = "auto"
@@ -51,6 +69,10 @@ ADMIN_PATH_PREFIX = "/_tarpit"
 # SIEM_PUSH_URL = "https://splunk.example.com:8088/services/collector/raw"
 # SIEM_PUSH_FORMAT = "ecs" # ecs | cef | ocsf | ndjson
 # Put SIEM_PUSH_TOKEN and DASHBOARD_TOKEN in Wrangler secrets!
+# IOC blocklist filters (fail closed: any other value is a 400 invalid_query_param):
+#   <ADMIN_PATH_PREFIX>/siem/ioc?min_severity=medium|high|critical&canary_only=true|false|1|0&ttl_sec=1..604800
+# canary_only lists canary-replayed sessions: block on credential-bearing replays or use WAF rate-limits, and
+# never expose decoy paths in public pages (e.g. <img> tags), which could plant replays cross-site.
 
 # Optional cross-isolate canary replay detection via Workers KV
 # (create with `npx wrangler kv namespace create TARPIT_KV`, then uncomment):

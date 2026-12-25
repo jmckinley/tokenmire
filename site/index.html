@@ -107,22 +107,22 @@
     </nav>
 
     <section class="hero">
-      <div class="eyebrow">TokenMire v1.1.0 · Open-Source Passive Honeypot for AI Hacking Agents</div>
+      <div class="eyebrow">TokenMire v1.2.0 · Open-Source Passive Honeypot for AI Hacking Agents</div>
       <h1>Make AI hackers pay for your defense.</h1>
       <p>
-        <strong>TokenMire</strong> is a zero-dependency passive edge honeypot for Cloudflare Workers, Node.js, and Docker. Each deployment generates rotating decoy routes, an <strong>MCP server lure</strong>, an <strong>OpenAI LLMJacking gateway</strong>, <strong>query-aware GraphQL</strong>, <strong>ES256 OIDC/JWKS</strong>, and synthetic AI/cloud canaries to stall agents like ARTEX and alert your SIEM.
+        <strong>TokenMire</strong> is a zero-dependency passive edge honeypot for Cloudflare Workers, Node.js, and Docker. Each deployment generates rotating decoy routes, <strong>HMAC-SHA256 stateless canaries</strong>, <strong>MCP / OpenAI / S3 SigV4 / Kubernetes API lures</strong>, <strong>query-aware GraphQL</strong>, <strong>ES256 OIDC/JWKS</strong>, <strong>BYO real honey credentials</strong>, and <strong>MITRE ATT&amp;CK/Engage</strong> SIEM feeds.
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="#quickstart">Deploy in 60 Seconds</a>
         <a class="btn btn-secondary" href="https://deploy.workers.cloudflare.com/?url=https://github.com/jmckinley/tokenmire" target="_blank" rel="noopener noreferrer">1-Click Cloudflare Workers</a>
-        <a class="btn btn-secondary" href="https://github.com/jmckinley/tokenmire/releases/download/v1.1.0/TokenMire-RedTeam-Deck.pdf" target="_blank" rel="noopener noreferrer">Red-Team Deck (PDF)</a>
-        <a class="btn btn-secondary" href="https://github.com/jmckinley/tokenmire/releases/download/v1.1.0/TokenMire-RedTeam-Deck.mp4" target="_blank" rel="noopener noreferrer">Watch 3-Min Video</a>
+        <a class="btn btn-secondary" href="https://github.com/jmckinley/tokenmire/releases/download/v1.2.0/TokenMire-RedTeam-Deck.pdf" target="_blank" rel="noopener noreferrer">Red-Team Deck (PDF)</a>
+        <a class="btn btn-secondary" href="https://github.com/jmckinley/tokenmire/releases/download/v1.2.0/TokenMire-RedTeam-Deck.mp4" target="_blank" rel="noopener noreferrer">Watch 3-Min Video</a>
       </div>
       <div class="pills">
         <span class="pill green">MIT Licensed • $0 Forever</span>
-        <span class="pill green">279/279 Tests (97.5% Cov) • 6 Red-Team Rounds</span>
-        <span class="pill">MCP • LLMJacking • Silent Canary Mode</span>
-        <span class="pill">STIX 2.1 • OCSF • CEF • ECS • TARPIT_KV</span>
+        <span class="pill green">467/467 Tests (97.9% Cov) • 7 Red-Team Rounds</span>
+        <span class="pill">MCP • LLMJacking • S3 SigV4 • K8s API</span>
+        <span class="pill">MITRE ATT&amp;CK • STIX 2.1 • OCSF • BYO Honey Keys</span>
       </div>
     </section>
 
@@ -142,16 +142,16 @@
       <p class="sub">Hardened against common static fingerprints and automated token parsers.</p>
       <div class="grid-3">
         <div class="card">
-          <h3>MCP Server &amp; LLMJacking Lures</h3>
-          <p>Stateless JSON-RPC 2.0 MCP server (5-8 rotating bait tools dripping canary keys + labyrinth cursors) and OpenAI-compatible <code>/v1/models</code> + <code>/v1/chat/completions</code> (<code>429 insufficient_quota</code> on canary keys, <code>401</code> on foreign/missing) with safe <code>ROOT_LURES=auto</code>.</p>
+          <h3>MCP, LLMJacking, S3 &amp; K8s Lures</h3>
+          <p>Stateless JSON-RPC 2.0 MCP server (5-8 rotating bait tools), OpenAI gateway (<code>429 insufficient_quota</code> on canary keys, <code>401</code> on foreign/missing), WebCrypto <strong>AWS SigV4 S3</strong>, <strong>K8s API</strong> discovery/secrets, and async export jobs.</p>
         </div>
         <div class="card">
-          <h3>Cryptographically Valid Canaries</h3>
-          <p>Seed-derived ES256 JWTs verified against a real WebCrypto JWKS, <code>openssl</code>/<code>ssh-keygen</code>-valid PEMs, CRC32 GitHub/npm tokens, and stateless OpenAI, Anthropic, Gemini, and Hugging Face canaries.</p>
+          <h3>HMAC Canaries &amp; BYO Honey Keys</h3>
+          <p>Cross-isolate HMAC-SHA256 <code>AKIA</code> keys, non-rotating <code>mint-canary</code> planted tripwires, BYO real CloudTrail/GitHub/AI honey credentials, ES256 JWKS JWTs, and <code>AUTH_GATE_MODE=strict</code> + GraphQL gating.</p>
         </div>
         <div class="card">
-          <h3>Stealth Mode, KV &amp; 7 SIEM Feeds</h3>
-          <p>Switch between drip throttling (<code>HEAD_MATCH_TTFB</code>) and wire-speed <code>TARPIT_MODE=stealth</code>, share SHA-256 canaries via optional <code>TARPIT_KV</code> (IPv6 <code>/64</code> budgeted), and export CEF, ECS, OCSF, STIX 2.1 &amp; WAF IOCs.</p>
+          <h3>MITRE ATT&amp;CK, Stealth &amp; 7 SIEM Feeds</h3>
+          <p>Switch between drip throttling (<code>HEAD_MATCH_TTFB</code>) and wire-speed <code>TARPIT_MODE=stealth</code>, enrich every event with <strong>MITRE ATT&amp;CK &amp; Engage</strong>, and export CEF, ECS, OCSF v1.3, STIX 2.1 &amp; filtered WAF IOCs.</p>
         </div>
       </div>
     </section>

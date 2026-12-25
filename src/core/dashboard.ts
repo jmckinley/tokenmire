@@ -3,12 +3,13 @@ import {
   formatCefFeed,
   formatEcsNdjson,
   formatIocBlocklist,
+  parseIocQuery,
   formatNdjson,
   formatOcsfNdjson,
   formatStixBundle,
 } from './siem.ts';
 import type { TelemetryStore } from './siem.ts';
-import type { AlertSeverity, AttackerSessionSummary, CanaryArtifact, TarpitConfig } from './types.ts';
+import type { AttackerSessionSummary, CanaryArtifact, TarpitConfig } from './types.ts';
 
 /**
  * Constant-time token equality (fixed-length padded comparison so length doesn't short-circuit).
@@ -216,6 +217,8 @@ export function handleAdminAndSiemRequest(
   sessionsOrGetter: readonly AttackerSessionSummary[] | (() => readonly AttackerSessionSummary[]),
   canariesOrGetter: readonly CanaryArtifact[] | (() => readonly CanaryArtifact[]) = [],
   epoch = 0,
+  /** Clock for time-relative feed filters (?ttl_sec=); defaults to Date.now(). */
+  nowMs = Date.now(),
 ): Response | null {
   const prefix = normalizeAdminPrefix(config.adminPathPrefix);
   if (!url.pathname.startsWith(`${prefix}/`) && url.pathname !== prefix) {
@@ -320,7 +323,7 @@ export function handleAdminAndSiemRequest(
   }
 
   if (sub === '/siem/stix') {
-    return new Response(JSON.stringify(formatStixBundle(resolveSessions()), null, 2), {
+    return new Response(JSON.stringify(formatStixBundle(resolveSessions(), undefined, telemetry.getEvents(undefined, 1000)), null, 2), {
       status: 200,
       headers: {
         ...baseHeaders,
@@ -340,9 +343,18 @@ export function handleAdminAndSiemRequest(
   }
 
   if (sub === '/siem/ioc') {
-    const rawSev = url.searchParams.get('min_severity');
-    const minSev: AlertSeverity = rawSev === 'critical' || rawSev === 'high' ? rawSev : 'medium';
-    return new Response(formatIocBlocklist(resolveSessions(), minSev, telemetry.getMaxSeverityMap()), {
+    const parsed = parseIocQuery(url.searchParams);
+    if (!parsed.ok) {
+      return new Response(JSON.stringify({ error: parsed.error, message: parsed.message }), {
+        status: 400,
+        headers: {
+          ...baseHeaders,
+          'Content-Type': 'application/json; charset=utf-8',
+        },
+      });
+    }
+    const { minSeverity, filters } = parsed;
+    return new Response(formatIocBlocklist(resolveSessions(), minSeverity, telemetry.getMaxSeverityMap(), { ...filters, nowMs }), {
       status: 200,
       headers: {
         ...baseHeaders,

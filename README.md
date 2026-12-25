@@ -54,6 +54,16 @@ Open `http://localhost:8787/_tarpit/dashboard` (using your `DASHBOARD_TOKEN` fro
    * The **GraphQL decoy** parses real queries (regex-free parser with hard budgets): it returns exactly the selected fields, paginated synthetic rows with canary keys, and introspection only when asked.
    * Fake OpenAI / Anthropic / Google AI / Hugging Face keys and the gateway key are derived from `TARPIT_SEED` + rotation window, so any isolate detects a replay with **zero KV writes**. Using one is `CRITICAL`; presenting an unknown key to the LLM lure is `HIGH` and only a masked hint is logged. Lure paths and keys do not change on an epoch refresh.
    * Everything is passive: no instructions to clients, no outbound calls, no third-party URLs.
+7. **Infrastructure Lures, Honey Credentials & Planted Canaries (v1.2)**
+   * **S3-compatible bucket** (MinIO-style, path-style) that verifies real AWS SigV4. Only a request signed with an issued HMAC `AKIA` pool key or your BYO honey AWS pair sees the bucket, so every such request is `CRITICAL`.
+   * **Kubernetes API** advertised by the `.kube/config` decoy: `/version` is anonymous, discovery needs a credential, and listing or reading secrets is `CRITICAL`.
+   * **Async export-job API** (seed-drawn path, never a bare `/jobs`): `POST` returns `202` with a signed, stateless `job_id`, and `GET <job_id>` walks queued, processing and completed (download link = labyrinth hop) before returning `410`. Valid polls are passive `medium` telemetry. Queued jobs (`high`) and forged-id probes (`medium`) are a severity floor, so bursty or known-agent traffic still escalates to `critical`.
+   * **BYO honey credentials** (`HONEY_*` below): real but powerless keys you already monitor provider-side, embedded in matching decoys and detected on any route. Raw values never reach telemetry.
+   * **Planted canaries:** `node src/cli.ts mint-canary --type <mcp|kubeconfig|webhook|s3|env> --label <name> --origin <https://...>` prints a file to plant outside TokenMire (repo, wiki, laptop). It never expires, and any request to its trigger URL is `CRITICAL`.
+8. **MITRE ATT&CK & Engage Enrichment, IOC Filters (v1.2)**
+   * Every event carries MITRE ATT&CK (Enterprise v16) techniques and MITRE Engage goals, exported in CEF (`cs4`), ECS (`threat.*`), OCSF and STIX 2.1 (attack-pattern objects related to each indicator).
+   * The WAF IP blocklist `/_tarpit/siem/ioc` accepts `min_severity=medium|high|critical`, `canary_only=true|false|1|0` and `ttl_sec=1..604800` (case-insensitive). Any other value returns `400 {"error":"invalid_query_param","message":...}` instead of a wider feed.
+   * `canary_only=true` lists canary-replayed sessions. A replay seen only in a query string can be planted cross-site (for example, a decoy URL in a public `<img>` tag), so pair automated blocking with credential-bearing replays or WAF rate-limits, and never expose decoy paths in public pages.
 
 ### Operating Modes & Edge Tuning
 
@@ -63,6 +73,11 @@ Open `http://localhost:8787/_tarpit/dashboard` (using your `DASHBOARD_TOKEN` fro
 | `HEAD_MATCH_TTFB` | `false` | `true` makes decoy `HEAD` wait the same TTFB as `GET` (capped at 10 s, abortable, no body, identical `Content-Length`). Applies whenever the effective `BASE_TTFB_MS` is above 0 (so not in stealth mode unless you set latency explicitly); never applied to `401`s or warm-up hits below `THROTTLE_AFTER_HITS`. When on, `HEAD` also gets the same `429` as `GET` at the concurrency cap. |
 | `MAX_KV_WRITES_PER_IP_PER_MIN` | `20` | Per-isolate, per-IP (IPv6: per /64) rate limit (0..1000) on canary writes to `TARPIT_KV`. It helps protect KV write volume from one client spamming logins; it is not a global or daily quota. Over-budget canaries are still tracked in memory on the isolate that issued them and are offered to KV again the next time they are served; `0` turns KV writes off and keeps reads. |
 | `ENABLE_AI_LURES` | `true` | `false` removes the v2 lures (MCP, LLM gateway, AI config files, OIDC) and their breadcrumbs in `.env` / tfstate / OpenAPI decoys; login tokens go back to unsigned decoys. |
+| `AUTH_GATE_MODE` | `permissive` | `strict` makes auth-gated labyrinth hops (and gated GraphQL) accept only credentials TokenMire can verify: its ES256 JWTs, stateless AI/gateway/MCP/HMAC-`AKIA` canaries, or registered session tokens. `permissive` accepts any plausibly shaped credential. |
+| `AUTH_GATE_GRAPHQL` | `false` | `true` requires a credential before GraphQL queries, mutations or introspection run (unauthenticated POSTs get `401` `UNAUTHENTICATED`). `auto` gates when `AUTH_GATE_MODE=strict` or `TARPIT_MODE=stealth`. |
+| `HONEY_AWS_ACCESS_KEY_ID` / `HONEY_AWS_SECRET_ACCESS_KEY` | unset | BYO honey AWS pair, embedded in `.env` / tfstate decoys and accepted by the S3 lure's SigV4 check. Set both. Use secrets, not plain vars. |
+| `HONEY_GITHUB_TOKEN` | unset | BYO honey GitHub PAT, embedded in `.git/config` decoys. |
+| `HONEY_OPENAI_API_KEY` / `HONEY_ANTHROPIC_API_KEY` | unset | BYO honey LLM keys, embedded in AI config decoys. Use of any `HONEY_*` value on any route is `CRITICAL`, and raw values are scrubbed from telemetry. |
 | `ROOT_LURES` | `auto` | Controls the well-known root paths `/v1/models`, `/v1/chat/completions` and `/mcp` (never `/.well-known/*`). `auto` claims them only when TokenMire is standalone (Worker without `UPSTREAM_ORIGIN`, or `createTarpitServer`), so those fixed paths never shadow a real app behind it; `on` always claims them (only if your origin does not serve them); `off` never. Polymorphic lure paths are served in every mode, ahead of the origin like any other decoy path. Each one carries a seed-derived service, environment or org segment (for example `/api/v2/billing/mcp`, never a bare `/api/v1/mcp` or `/api/v1/ai`), so a collision with a real route is unlikely but not impossible: check the current catalog if your origin uses similar paths. |
 
 ---
@@ -83,9 +98,11 @@ See **[docs/SETUP.md](./docs/SETUP.md)** for copy-paste guides covering:
 ```bash
 npm run init                                     # Interactive setup wizard -> writes 0600 .env
 npm run doctor                                   # Preflight config validator (pass/warn/fail)
+node src/cli.ts doctor --compare https://your-origin.example/   # Diff origin vs decoy response headers
+node src/cli.ts mint-canary --type mcp --label ci-laptop --origin https://your-origin.example > .mcp.json
 npm run dev                                      # Start local server (auto-loads .env)
-npm run verify                                   # Full verification harness (279 tests, >=90% V8 coverage, CLI init/doctor)
-npm run test:coverage                            # Run 279 tests with V8 coverage thresholds
+npm run verify                                   # Full verification harness (467 tests, >=90% V8 coverage, CLI init/doctor)
+npm run test:coverage                            # Run 467 tests with V8 coverage thresholds
 node src/cli.ts paths --seed <seed> --org acme   # Preview polymorphic decoy catalog
 node src/cli.ts test-alert --format slack        # Preview or send a test alert (--webhook <url> --send)
 node scripts/demo-attack.ts http://localhost:8787 # Simulate an automated agent loop

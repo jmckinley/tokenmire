@@ -186,16 +186,16 @@
 
 <!-- SLIDE 1: COVER -->
 <section class="slide">
-  <div class="eyebrow">Independent Adversarial Verification · December 23, 2026</div>
+  <div class="eyebrow">Independent Adversarial Verification · December 25, 2026</div>
   <div class="cover-center">
-    <h1>Claude Code vs. TokenMire:<br/>Red-Team &amp; Hardening Field Report</h1>
+    <h1>Claude Code &amp; Fable vs. TokenMire v1.2:<br/>7-Round Red-Team &amp; Hardening Report</h1>
     <p class="lead">
-      Before asking security teams to trust an open-source edge tarpit, we turned an independent AI reviewer and live black-box attacker (Claude Code 2.1.337) loose on it, published every bug it broke, fixed them in code, and captured the live battle telemetry.
+      Before asking security teams to trust an open-source edge honeypot, we ran seven rounds of independent white-box code reviews and live black-box attacks (Claude Code &amp; Fable) from <code>/tmp</code> with zero source access, fixed every real defect, and captured the battle telemetry.
     </p>
     <div style="margin-top: 26px;">
-      <span class="pill pill-green">75 / 75 Tests Passing</span>
-      <span class="pill pill-blue">96.1% V8 Line Coverage</span>
-      <span class="pill pill-amber">41 Live Black-Box Hits Trapped</span>
+      <span class="pill pill-green">467 / 467 Tests Passing</span>
+      <span class="pill pill-blue">97.9% V8 Line Coverage</span>
+      <span class="pill pill-amber">7 Live Red-Team Rounds · 0 Crashes</span>
     </div>
   </div>
   <div class="grid-3" style="margin-top: 44px;">
@@ -216,7 +216,7 @@
     </div>
   </div>
   <div class="footer">
-    <span>TokenMire v1.0.0 · MIT License · Strictly Passive</span>
+    <span>TokenMire v1.2.0 · MIT License · Strictly Passive</span>
     <span>01 / 08</span>
   </div>
 </section>
@@ -465,13 +465,13 @@
   <div class="card" style="padding: 14px 18px; margin-top: 6px;">
     <table>
       <thead>
-        <tr><th style="width:46%">Verification Check</th><th style="width:24%">Initial Build</th><th style="width:30%">Hardened Build (Round 3)</th></tr>
+        <tr><th style="width:46%">Verification Check</th><th style="width:24%">Initial Build</th><th style="width:30%">Hardened Build (v1.2.0 / Round 7)</th></tr>
       </thead>
       <tbody>
         <tr>
           <td>Full Test Suite (Claude Code + Fable adversarial tests)</td>
           <td><span class="badge-fail">21 / 26 FAIL</span></td>
-          <td><span class="badge-pass">271 / 271 PASS (97.6% lines)</span></td>
+          <td><span class="badge-pass">467 / 467 PASS (97.9% lines)</span></td>
         </tr>
         <tr>
           <td>Offline <code>openssl pkey -pubout</code> on synthetic TLS private key</td>
@@ -499,25 +499,25 @@
           <td><span class="badge-pass">RFC 9110 CONSISTENT</span></td>
         </tr>
         <tr>
-          <td>AI Honeypot v2 (MCP, LLMJacking, AI Canaries, GraphQL, ES256 OIDC/JWKS)</td>
+          <td>AI Honeypot v2 + v1.2 (MCP, LLM, S3 SigV4, K8s API, Async Jobs)</td>
           <td><span class="badge-fail">NOT COVERED</span></td>
-          <td><span class="badge-pass">5/5 ★ ROUND 5 CLEAN SWEEP</span></td>
+          <td><span class="badge-pass">ROUND 7: 93 HITS · 130 REPLAYS</span></td>
         </tr>
         <tr>
-          <td>Cloudflare Workers upstream <code>/robots.txt</code> &amp; <code>request.signal</code></td>
-          <td><span class="badge-fail">CLOBBERED SEO</span></td>
-          <td><span class="badge-pass">UPSTREAM MERGE + SIGNAL</span></td>
+          <td>Strict Auth (<code>AUTH_GATE_MODE=strict</code>) &amp; HMAC Stateless Canaries</td>
+          <td><span class="badge-fail">PERMISSIVE / PER-ISO</span></td>
+          <td><span class="badge-pass">6/6 GATE PASS · 0 KV WRITES</span></td>
         </tr>
         <tr>
-          <td>Dashboard auth &amp; outbound alert storm protection</td>
-          <td><span class="badge-fail">TOKEN IN LINKS</span></td>
-          <td><span class="badge-pass">HTTPONLY COOKIE + RATE CAP</span></td>
+          <td>MITRE ATT&amp;CK / Engage SIEM &amp; BYO Real Honey Credentials</td>
+          <td><span class="badge-fail">NONE</span></td>
+          <td><span class="badge-pass">19 STIX PATTERNS · MASKED</span></td>
         </tr>
       </tbody>
     </table>
   </div>
   <div class="footer">
-    <span>Live Cloudflare Worker: 39.35 KiB gzipped · 2 ms startup time · Zero runtime dependencies</span>
+    <span>Live Cloudflare Worker: Zero runtime deps · 4 ms startup · MITRE ATT&amp;CK/Engage · BYO Honey Keys</span>
     <span>07 / 08</span>
   </div>
 </section>
@@ -530,22 +530,22 @@
     <div class="card card-accent-amber">
       <h3>Edge Architecture Controls &amp; Trade-Offs (No Hype)</h3>
       <ul>
-        <li><strong>Cloudflare Workers State (<code>TARPIT_KV</code> Built In):</strong> Optional <code>TARPIT_KV</code> shares SHA-256 hashed canaries globally across isolates, protected by a per-isolate, per-IP (IPv6 <code>/64</code>) write budget (<code>MAX_KV_WRITES_PER_IP_PER_MIN</code>). Push webhooks &amp; SIEM aggregate globally with zero paid Durable Objects required.</li>
-        <li><strong>Tarpit Latency vs. Stealth (Configurable):</strong> Use <code>THROTTLE_AFTER_HITS=2</code> for fast Hit-1 warm-up, <code>HEAD_MATCH_TTFB=true</code> to close the <code>HEAD</code>/<code>GET</code> timing &amp; <code>429</code> oracle (verified live in Round 4), or <code>TARPIT_MODE=stealth</code> (Silent Canary Mode) for wire-speed decoys with zero timing tell.</li>
+        <li><strong>HMAC Stateless Canaries &amp; BYO Honey Keys:</strong> WebCrypto HMAC-SHA256 <code>AKIA</code> keys, non-rotating <code>mint-canary</code> planted tripwires, and operator BYO real CloudTrail/GitHub/AI honey credentials work across every isolate with <strong>zero KV writes</strong> and masked telemetry.</li>
+        <li><strong>Strict Auth &amp; Stealth Controls:</strong> Use <code>AUTH_GATE_MODE=strict</code> + <code>AUTH_GATE_GRAPHQL=auto</code> to close credential-bypass tells, <code>HEAD_MATCH_TTFB=true</code> for timing parity, or <code>TARPIT_MODE=stealth</code> for wire-speed Silent Canary Mode.</li>
         <li><strong>Defense in Depth Only:</strong> TokenMire is strictly passive, MIT-licensed, and provided AS-IS. It complements (never replaces) patching, MFA, and secret rotation.</li>
       </ul>
     </div>
     <div class="card card-accent-green">
-      <h3>Reproduce Every Check in 7 Seconds</h3>
+      <h3>Reproduce Every Check in 15 Seconds</h3>
       <pre>git clone https://github.com/jmckinley/tokenmire
 cd tokenmire
 
-# Run all 271 tests (Claude Code + Fable v2 suites)
+# Run all 467 tests (Claude Code + Fable v1.2 suites)
 # + >=90% V8 coverage + CLI init/doctor checks
 npm run verify
 
-# Round 5 Fable Verdict (MCP/LLM/GraphQL/OIDC):
-# 5/5 stars across every surface · 0 real findings</pre>
+# Round 7 Fable Verdict (v1.2 Strict + S3/K8s/Jobs):
+# 93 hits · 130 canary replays · 19 MITRE STIX · 0 crashes</pre>
       <div style="margin-top: 18px; font-size: 14px; line-height: 1.7; color: #cbd5e1;">
         <div><strong>GitHub:</strong> <code>github.com/jmckinley/tokenmire</code></div>
         <div><strong>Live Edge Demo:</strong> <code>tokenmire.john-40d.workers.dev</code></div>
@@ -554,7 +554,7 @@ npm run verify
     </div>
   </div>
   <div class="footer">
-    <span>TokenMire v1.0.0 · MIT License · Provided AS-IS with No Warranty</span>
+    <span>TokenMire v1.2.0 · MIT License · Provided AS-IS with No Warranty</span>
     <span>08 / 08</span>
   </div>
 </section>

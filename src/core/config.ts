@@ -7,6 +7,8 @@ import {
 import type {
   AiProvider,
   AlertFormat,
+  AuthGateGraphqlMode,
+  AuthGateMode,
   RootLureMode,
   SiemFormat,
   TarpitConfig,
@@ -69,6 +71,25 @@ function parseSiemFormat(val: string | undefined, fallback: SiemFormat): SiemFor
 export function parseTarpitMode(val: string | undefined, fallback: TarpitMode = DEFAULT_CONFIG.tarpitMode): TarpitMode {
   const norm = val?.trim().toLowerCase();
   if (norm === 'tarpit' || norm === 'stealth') return norm;
+  return fallback;
+}
+
+/** Parses AUTH_GATE_MODE; anything other than permissive/strict (including unset) is the fallback. */
+export function parseAuthGateMode(val: string | undefined, fallback: AuthGateMode = DEFAULT_CONFIG.authGateMode ?? 'permissive'): AuthGateMode {
+  const norm = val?.trim().toLowerCase();
+  if (norm === 'permissive' || norm === 'strict') return norm;
+  return fallback;
+}
+
+/** Parses AUTH_GATE_GRAPHQL: auto, or a boolean spelling (true/1/on/yes, false/0/off/no). Unknown values fall back. */
+export function parseAuthGateGraphql(
+  val: string | undefined,
+  fallback: AuthGateGraphqlMode = DEFAULT_CONFIG.authGateGraphql ?? 'false',
+): AuthGateGraphqlMode {
+  const norm = val?.trim().toLowerCase();
+  if (norm === 'auto') return 'auto';
+  if (norm === 'true' || norm === '1' || norm === 'on' || norm === 'yes') return 'true';
+  if (norm === 'false' || norm === '0' || norm === 'off' || norm === 'no') return 'false';
   return fallback;
 }
 
@@ -186,7 +207,14 @@ export function configFromEnv(env: Record<string, string | undefined>): TarpitCo
     siemPushFormat: parseSiemFormat(env.SIEM_PUSH_FORMAT, DEFAULT_CONFIG.siemPushFormat),
     throttleAfterHits: Math.floor(clampNum(parseNum(env.THROTTLE_AFTER_HITS, DEFAULT_CONFIG.throttleAfterHits ?? 1), 1, 100)),
     authGateLabyrinth: parseBool(env.AUTH_GATE_LABYRINTH, DEFAULT_CONFIG.authGateLabyrinth ?? false),
+    authGateMode: parseAuthGateMode(env.AUTH_GATE_MODE),
+    authGateGraphql: parseAuthGateGraphql(env.AUTH_GATE_GRAPHQL),
     enableAiLures: parseBool(env.ENABLE_AI_LURES, true),
     rootLures: parseRootLureMode(env.ROOT_LURES),
+    honeyAwsAccessKeyId: env.HONEY_AWS_ACCESS_KEY_ID?.trim() || undefined,
+    honeyAwsSecretAccessKey: env.HONEY_AWS_SECRET_ACCESS_KEY?.trim() || undefined,
+    honeyGithubToken: env.HONEY_GITHUB_TOKEN?.trim() || undefined,
+    honeyOpenaiApiKey: env.HONEY_OPENAI_API_KEY?.trim() || undefined,
+    honeyAnthropicApiKey: env.HONEY_ANTHROPIC_API_KEY?.trim() || undefined,
   };
 }

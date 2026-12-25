@@ -361,7 +361,10 @@ describe('Crypto, Infrastructure & Admin Recovery Content Traps (crypto_infra)',
     const kubePath = byTemplate.get('kubeconfig');
     assert.ok(kubePath, 'Expected kubeconfig decoy');
     const kubeText = await (await engine.handle(new Request(`https://example.test${kubePath!}`))).response!.text();
-    assert.ok(kubeText.includes('apiVersion: v1') && kubeText.includes('kind: Config') && kubeText.includes('certificate-authority-data:'));
+    assert.ok(kubeText.includes('apiVersion: v1') && kubeText.includes('kind: Config'));
+    // v1.2 Phase 4: no unparseable random CA blob and no dead :6443 host; the server is the proxied K8s API lure
+    assert.ok(!kubeText.includes('certificate-authority-data') && !kubeText.includes(':6443'));
+    assert.match(kubeText, /^ {6}server: https:\/\/example\.test\/\S+$/m);
 
     // 4. Terraform v4 tfstate JSON
     const tfPath = byTemplate.get('terraform-state');

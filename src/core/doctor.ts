@@ -64,6 +64,97 @@ export function parseEnvFile(content: string): Record<string, string> {
 }
 
 /**
+ * Response headers never suggested for MIRROR_HEADERS_JSON: per-response values (date, etag, ids), framing
+ * and caching that the engine sets itself, cookies, and CSP (often nonce-bearing). Mirroring any of these
+ * would either break decoy responses or replay one upstream response's values forever, which is a tell.
+ */
+export const MIRROR_HEADER_DENYLIST: ReadonlySet<string> = new Set([
+  'set-cookie',
+  'date',
+  'etag',
+  'cf-ray',
+  'content-length',
+  'content-type',
+  'x-request-id',
+  'content-security-policy',
+  'age',
+  'expires',
+  'last-modified',
+  'cf-cache-status',
+  'cache-control',
+  'connection',
+  'transfer-encoding',
+  // Framing / encoding / hop-by-hop: mirroring these verbatim breaks every decoy (Content-Encoding: gzip on
+  // plaintext) or the connection itself
+  'content-encoding',
+  'keep-alive',
+  'upgrade',
+  'te',
+  'trailer',
+  'vary',
+  'accept-ranges',
+  // Route- and status-specific: a redirect target, auth challenge or allowed-method list belongs to one response
+  'location',
+  'www-authenticate',
+  'allow',
+  // Reporting / CSP: often nonce- or endpoint-bearing, and a decoy must never report into the origin's pipeline
+  'content-security-policy-report-only',
+  'report-to',
+  'reporting-endpoints',
+  'nel',
+  // Per-request trace and request ids: replaying one forever is a tell
+  'traceparent',
+  'tracestate',
+  'x-correlation-id',
+  'x-trace-id',
+  'x-amzn-requestid',
+  'x-amz-request-id',
+]);
+
+export interface MirrorHeaderComparison {
+  /** Headers to add to (or change in) MIRROR_HEADERS_JSON: upstream values missing or different on the decoy. */
+  suggested: Record<string, string>;
+  /** Upstream header names skipped by the denylist or as unsafe values. */
+  ignored: string[];
+  /** Headers the decoy sends that upstream does not (worth reviewing; possibly a tell). */
+  decoyOnly: string[];
+  /** Ready-to-paste MIRROR_HEADERS_JSON: the decoy's current safe mirror headers merged with the suggestions. */
+  mirrorHeadersJson: string;
+}
+
+function canonicalHeaderName(lower: string): string {
+  return lower.replace(/(^|-)([a-z])/g, (_m, dash: string, ch: string) => dash + ch.toUpperCase());
+}
+
+/**
+ * Diffs an upstream response's headers against a decoy response's and returns safe MIRROR_HEADERS_JSON
+ * suggestions. Denylisted names (MIRROR_HEADER_DENYLIST), invalid names and values with control characters
+ * (C0, DEL and C1 0x80-0x9f) are never suggested.
+ */
+export function compareHeadersForMirror(upstreamHeaders: Headers, decoyHeaders: Headers): MirrorHeaderComparison {
+  const safe = (name: string, value: string) =>
+    !MIRROR_HEADER_DENYLIST.has(name) && isValidHttpHeaderName(name) && !/[\x00-\x1f\x7f-\x9f]/.test(value) && value.length <= 1024;
+  const suggested: Record<string, string> = {};
+  const ignored: string[] = [];
+  const merged: Record<string, string> = {};
+  for (const [name, value] of decoyHeaders) {
+    if (safe(name, value) && upstreamHeaders.has(name)) merged[canonicalHeaderName(name)] = value;
+  }
+  for (const [name, value] of upstreamHeaders) {
+    if (!safe(name, value)) {
+      ignored.push(name);
+      continue;
+    }
+    if (decoyHeaders.get(name) !== value) {
+      suggested[canonicalHeaderName(name)] = value;
+      merged[canonicalHeaderName(name)] = value;
+    }
+  }
+  const decoyOnly = [...decoyHeaders.keys()].filter((name) => !upstreamHeaders.has(name) && !MIRROR_HEADER_DENYLIST.has(name));
+  return { suggested, ignored, decoyOnly, mirrorHeadersJson: JSON.stringify(merged) };
+}
+
+/**
  * Preflight configuration validator for TokenMire deployments.
  */
 export function runConfigDoctor(
@@ -401,7 +492,108 @@ export function runConfigDoctor(
     }
   }
 
-  // 12. Numeric tuning bounds (catch typos, overflows, and TRUSTED_PROXY_HOPS=0)
+  // 12. Strict auth realism: AUTH_GATE_MODE and AUTH_GATE_GRAPHQL
+  const gateModeRaw = env.AUTH_GATE_MODE?.trim().toLowerCase() ?? '';
+  const isStealth = modeRaw === 'stealth';
+  let effectiveGateMode: 'permissive' | 'strict' = 'permissive';
+  if (gateModeRaw === 'strict') {
+    effectiveGateMode = 'strict';
+    checks.push({
+      id: 'auth_gate_mode',
+      status: 'pass',
+      message: 'AUTH_GATE_MODE="strict" (auth-gated lures accept only credentials TokenMire issued and can verify).',
+    });
+  } else if (gateModeRaw === '' || gateModeRaw === 'permissive') {
+    const label = gateModeRaw === '' ? 'AUTH_GATE_MODE is unset ("permissive")' : 'AUTH_GATE_MODE="permissive"';
+    checks.push(
+      isStealth
+        ? {
+            id: 'auth_gate_mode',
+            status: 'warn',
+            message: `${label} in stealth mode: any well-formed Basic or Bearer value opens auth-gated hops, which a careful agent can use to fingerprint the decoy.`,
+            fix: 'Set AUTH_GATE_MODE=strict so only issued, verifiable credentials unlock gated lures.',
+          }
+        : { id: 'auth_gate_mode', status: 'pass', message: `${label}: auth-gated hops accept any plausibly shaped credential.` },
+    );
+  } else {
+    checks.push({
+      id: 'auth_gate_mode',
+      status: 'fail',
+      message: `Invalid AUTH_GATE_MODE="${env.AUTH_GATE_MODE?.trim()}" (runtime falls back to "permissive").`,
+      fix: 'Set AUTH_GATE_MODE to "permissive" or "strict".',
+    });
+  }
+
+  const gateGqlRaw = env.AUTH_GATE_GRAPHQL?.trim().toLowerCase() ?? '';
+  const gqlTrue = ['true', '1', 'on', 'yes'];
+  const gqlFalse = ['false', '0', 'off', 'no'];
+  if (gateGqlRaw !== '' && gateGqlRaw !== 'auto' && !gqlTrue.includes(gateGqlRaw) && !gqlFalse.includes(gateGqlRaw)) {
+    checks.push({
+      id: 'auth_gate_graphql',
+      status: 'warn',
+      message: `Unrecognized AUTH_GATE_GRAPHQL="${env.AUTH_GATE_GRAPHQL?.trim()}" (runtime falls back to "false": GraphQL is not gated).`,
+      fix: 'Set AUTH_GATE_GRAPHQL to "auto", "true", or "false".',
+    });
+  } else {
+    const gqlGated =
+      gqlTrue.includes(gateGqlRaw) || (gateGqlRaw === 'auto' && (effectiveGateMode === 'strict' || isStealth));
+    const how = effectiveGateMode === 'strict' ? 'a verified credential' : 'a plausibly shaped credential';
+    checks.push({
+      id: 'auth_gate_graphql',
+      status: 'pass',
+      message: gqlGated
+        ? `AUTH_GATE_GRAPHQL="${gateGqlRaw}": GraphQL queries require ${how} (401 UNAUTHENTICATED otherwise).`
+        : `AUTH_GATE_GRAPHQL="${gateGqlRaw || 'false'}": GraphQL answers without a credential.`,
+    });
+  }
+
+  // 12b. Strict mode needs the ES256 login key, which is only derived while the AI lures are on (review P2.7)
+  if (effectiveGateMode === 'strict' && !aiLuresEnabled) {
+    checks.push({
+      id: 'strict_ai_lures',
+      status: 'warn',
+      message:
+        'AUTH_GATE_MODE="strict" with ENABLE_AI_LURES=false: logins issue unsigned placeholder tokens, so a token works on the issuing isolate (and via TARPIT_KV) but gets 401 on any other isolate.',
+      fix: 'Keep ENABLE_AI_LURES=true with AUTH_GATE_MODE=strict so login tokens are ES256-signed and verify statelessly.',
+    });
+  }
+
+  // 12c. BYO real honey credentials (G1)
+  const honeyAkid = env.HONEY_AWS_ACCESS_KEY_ID?.trim() ?? '';
+  const honeySecret = env.HONEY_AWS_SECRET_ACCESS_KEY?.trim() ?? '';
+  if (Boolean(honeyAkid) !== Boolean(honeySecret)) {
+    checks.push({
+      id: 'honey_aws_pair',
+      status: 'warn',
+      message: `Only ${honeyAkid ? 'HONEY_AWS_ACCESS_KEY_ID' : 'HONEY_AWS_SECRET_ACCESS_KEY'} is set: the BYO AWS pair is not embedded in decoys (its replay is still detected).`,
+      fix: 'Set both HONEY_AWS_ACCESS_KEY_ID and HONEY_AWS_SECRET_ACCESS_KEY, or neither.',
+    });
+  } else if (honeyAkid && !/^(?:AKIA|ASIA)[A-Z2-7]{16}$/.test(honeyAkid)) {
+    checks.push({
+      id: 'honey_aws_pair',
+      status: 'warn',
+      message: 'HONEY_AWS_ACCESS_KEY_ID does not look like an AWS access key id (AKIA + 16 chars).',
+      fix: 'Use the access key id of a dedicated, permissionless IAM honey user.',
+    });
+  }
+  const honeyNames = ['HONEY_AWS_ACCESS_KEY_ID', 'HONEY_AWS_SECRET_ACCESS_KEY', 'HONEY_GITHUB_TOKEN', 'HONEY_OPENAI_API_KEY', 'HONEY_ANTHROPIC_API_KEY'];
+  const honeySet = honeyNames.filter((n) => env[n]?.trim());
+  const honeyShort = honeySet.filter((n) => (env[n]?.trim().length ?? 0) < 12 || /[\s"'\\]/.test(env[n]!.trim()));
+  if (honeyShort.length > 0) {
+    checks.push({
+      id: 'honey_values',
+      status: 'warn',
+      message: `${honeyShort.join(', ')} ignored: honey values must be at least 12 characters with no whitespace or quotes.`,
+    });
+  } else if (honeySet.length > 0) {
+    checks.push({
+      id: 'honey_values',
+      status: 'pass',
+      message: `BYO honey credentials configured (${honeySet.join(', ')}); replays are detected statelessly and only masked hints reach telemetry.`,
+    });
+  }
+
+  // 13. Numeric tuning bounds (catch typos, overflows, and TRUSTED_PROXY_HOPS=0)
   const numericBounds: Array<[string, number, number]> = [
     ['BASE_TTFB_MS', 0, 60_000],
     ['DRIP_DELAY_MS', 0, 10_000],

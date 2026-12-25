@@ -58,7 +58,7 @@ function nodeHeadersToWebHeaders(req: http.IncomingMessage): Headers {
 function applyMirrorHeadersNode(res: http.ServerResponse, mirrorHeaders?: Record<string, string>): void {
   if (!mirrorHeaders) return;
   for (const [k, v] of Object.entries(mirrorHeaders)) {
-    res.setHeader(k, v);
+    res.setHeader(k.toLowerCase(), v);
   }
 }
 
@@ -68,6 +68,9 @@ function hasCandidateReplayCarrier(req: http.IncomingMessage, url: URL): boolean
       req.headers.authorization ||
       req.headers.cookie ||
       req.headers['x-api-key'] ||
+      req.headers['x-auth-token'] ||
+      req.headers['x-api-token'] ||
+      req.headers['x-vault-token'] ||
       req.headers['api-key'] ||
       req.headers['x-goog-api-key'],
   );
@@ -165,15 +168,25 @@ export function createTarpitMiddleware(
     // Reject Fetch-forbidden methods cleanly before constructing a Web Request
     if (FORBIDDEN_FETCH_METHODS.has(method)) {
       res.statusCode = 405;
-      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-      res.setHeader('Allow', 'GET, HEAD, POST, OPTIONS');
+      res.setHeader('content-type', 'text/plain; charset=utf-8');
+      res.setHeader('allow', 'GET, HEAD, POST, OPTIONS');
+      res.setHeader('x-content-type-options', 'nosniff');
       applyMirrorHeadersNode(res, config.mirrorHeaders);
       res.end('Method Not Allowed');
       return;
     }
 
-    // Fast body-free pre-check: never consume req stream for non-decoy routes!
-    if (!engine.isDecoyCandidate(url, method)) {
+    // Fast body-free pre-check: never consume req stream for non-decoy routes! A /_c/-shaped path is only a
+    // candidate once its HMAC tag verifies, so a forged planted path never has its body drained.
+    let candidate = engine.isDecoyCandidate(url, method);
+    if (candidate && engine.isPlantedShape(url)) {
+      try {
+        candidate = await engine.isVerifiedPlantedCandidate(url);
+      } catch {
+        candidate = false;
+      }
+    }
+    if (!candidate) {
       // Still detect canary replays in headers/cookies/query on real routes without reading req body
       if (hasCandidateReplayCarrier(req, url)) {
         try {
@@ -190,7 +203,8 @@ export function createTarpitMiddleware(
         return;
       }
       res.statusCode = 404;
-      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('content-type', 'text/plain; charset=utf-8');
+      res.setHeader('x-content-type-options', 'nosniff');
       applyMirrorHeadersNode(res, config.mirrorHeaders);
       res.end('Not Found');
       return;
@@ -220,7 +234,8 @@ export function createTarpitMiddleware(
       }
 
       res.statusCode = 404;
-      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('content-type', 'text/plain; charset=utf-8');
+      res.setHeader('x-content-type-options', 'nosniff');
       applyMirrorHeadersNode(res, config.mirrorHeaders);
       res.end('Not Found');
     } catch (err) {

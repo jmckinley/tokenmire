@@ -235,6 +235,18 @@ export class SessionAndAlertManager {
     tokensBurned: number;
     dripMs: number;
     agentAction?: AgentAction;
+    /** Fixed classification for hits that are unambiguous on their own (e.g. a planted canary firing). */
+    classification?: { severity: AlertSeverity; triggerReason: string };
+    /**
+     * Treat `classification` as a floor rather than a pin: classifySeverity still runs, and wins when it is
+     * strictly more severe (bursty / known-agent traffic on a job lure still escalates to critical).
+     */
+    classificationIsFloor?: boolean;
+    /**
+     * Passive traffic the client was told to repeat (async job polls): recorded, but never counted toward the
+     * session hit count that drives the repeat-hit score bonus and the sustained-loop escalation.
+     */
+    passive?: boolean;
   }): { session: AttackerSessionSummary; severity: AlertSeverity; triggerReason: string } {
     const clusterKey = params.fingerprint?.ja4
       ? `ja4:${params.fingerprint.ja4}`
@@ -273,7 +285,8 @@ export class SessionAndAlertManager {
     }
 
     s.lastSeen = params.nowIso;
-    s.hitCount += 1;
+    // A brand-new session still counts its first (even passive) hit, so hitCount is never 0
+    if (!params.passive || s.hitCount === 0) s.hitCount += 1;
     if (params.category === 'labyrinth_hop') s.labyrinthHits += 1;
     if (params.isCredentialAttempt) s.credentialAttempts += 1;
     s.canaryReplays += params.canaryReplayCount;
@@ -301,9 +314,13 @@ export class SessionAndAlertManager {
 
     this.sessions.set(params.ip, s);
 
-    const { severity, triggerReason } = classifySeverity({
+    const pinned = params.classification && !params.classificationIsFloor ? params.classification : undefined;
+    const floor = params.classificationIsFloor ? params.classification : undefined;
+    const computed = pinned ?? classifySeverity({
       category: params.category,
-      artexIndicators: params.artexIndicators,
+      // Under a floor, the lure's own self-describing indicator (lure:*) is what the floor already encodes:
+      // only real agent signals (UA / header indicators, replays, burst, sustained loop) may escalate past it
+      artexIndicators: floor ? params.artexIndicators.filter((i) => !i.startsWith('lure:')) : params.artexIndicators,
       isCredentialAttempt: params.isCredentialAttempt,
       canaryReplayCount: params.canaryReplayCount,
       burstCount2s: params.burstCount2s,
@@ -311,6 +328,8 @@ export class SessionAndAlertManager {
       sessionLabyrinthHits: s.labyrinthHits,
       agentAction: params.agentAction,
     });
+    const { severity, triggerReason } =
+      floor && SEVERITY_RANK[floor.severity] >= SEVERITY_RANK[computed.severity] ? floor : computed;
 
     const summary: AttackerSessionSummary = {
       ip: s.ip,

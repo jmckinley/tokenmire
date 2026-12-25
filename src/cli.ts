@@ -7,7 +7,11 @@ import { configFromEnv } from './core/config.ts';
 import { buildDecoyCatalog } from './core/path-generator.ts';
 import { formatAlertPayload, resolveAlertFormat } from './core/alerting.ts';
 import { generateEphemeralSeed } from './core/prng.ts';
-import { parseEnvFile, runConfigDoctor } from './core/doctor.ts';
+import { compareHeadersForMirror, parseEnvFile, runConfigDoctor } from './core/doctor.ts';
+import { mintPlantedCanary, normalizePlantedOrigin, PLANTED_MINT_TYPES } from './core/planted-canaries.ts';
+import type { PlantedMintType } from './core/planted-canaries.ts';
+import { TarpitEngine } from './core/tarpit-engine.ts';
+import { isPlaceholderSeed } from './core/config.ts';
 import type { TarpitEvent } from './core/types.ts';
 
 function loadDotEnvIfPresent(envPath = path.resolve(process.cwd(), '.env')): Record<string, string> {
@@ -124,7 +128,99 @@ async function runInit(flags: Record<string, string>): Promise<void> {
   console.log('  3. Open dashboard: http://localhost:8787/_tarpit/dashboard (use DASHBOARD_TOKEN from .env)');
 }
 
-function runDoctor(flags: Record<string, string>): void {
+/**
+ * Headers TokenMire sends on a representative decoy (the first env_config path), for --compare. Side-effect
+ * free: no alert webhook, no SIEM push, no billed AI call, no KV (the sampling engine gets no store).
+ */
+async function sampleDecoyHeaders(env: Record<string, string | undefined>): Promise<Headers> {
+  const config = {
+    ...configFromEnv(env),
+    baseTtfbMs: 0,
+    dripDelayMs: 0,
+    dripChunks: 1,
+    alertWebhookUrl: undefined,
+    siemPushUrl: undefined,
+    aiProvider: 'none' as const,
+    aiApiKey: undefined,
+  };
+  const catalog = buildDecoyCatalog(config);
+  const decoy = catalog.decoys.find((d) => d.category === 'env_config') ?? catalog.decoys[0]!;
+  const result = await new TarpitEngine(config).handle(new Request(new URL(decoy.path, 'https://decoy.invalid')), {
+    remoteAddress: '127.0.0.1',
+  });
+  await result.response?.body?.cancel();
+  return result.response?.headers ?? new Headers(config.mirrorHeaders);
+}
+
+async function runCompare(url: string, env: Record<string, string | undefined>): Promise<boolean> {
+  let target: URL;
+  try {
+    target = new URL(url);
+    if (target.protocol !== 'https:' && target.protocol !== 'http:') throw new Error('scheme');
+  } catch {
+    console.log(`[FAIL] --compare needs an http(s) URL, got "${url}"`);
+    return false;
+  }
+  let upstream: Response;
+  try {
+    upstream = await fetch(target, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(8000) });
+    await upstream.body?.cancel();
+  } catch (err) {
+    console.log(`[FAIL] Could not fetch ${target.origin}: ${(err as Error).message}`);
+    return false;
+  }
+  const diff = compareHeadersForMirror(upstream.headers, await sampleDecoyHeaders(env));
+  console.log(`\nHeader comparison against ${target.origin} (HTTP ${upstream.status})`);
+  console.log('-----------------------------------------------------------');
+  if (upstream.status >= 300 && upstream.status < 400) {
+    console.log(`[WARN] ${target.origin} answered with a redirect (HTTP ${upstream.status}): compare against the final URL instead.`);
+  }
+  const names = Object.keys(diff.suggested);
+  if (names.length === 0) {
+    console.log('[PASS] Decoy responses already mirror every safe upstream header.');
+  } else {
+    for (const name of names) console.log(`[WARN] Upstream sends ${name}: ${diff.suggested[name]}`);
+    console.log(`\nSuggested: MIRROR_HEADERS_JSON='${diff.mirrorHeadersJson.replace(/'/g, "'\\''")}'`);
+  }
+  if (diff.decoyOnly.length > 0) console.log(`[INFO] Decoy-only headers (upstream lacks them): ${diff.decoyOnly.join(', ')}`);
+  if (diff.ignored.length > 0) console.log(`[INFO] Not mirrored (per-response or unsafe): ${diff.ignored.join(', ')}`);
+  return true;
+}
+
+async function runMintCanary(flags: Record<string, string>, env: Record<string, string | undefined>): Promise<void> {
+  const type = flags.type as PlantedMintType | undefined;
+  const seed = (flags.seed ?? env.TARPIT_SEED ?? '').trim();
+  const usage = `Usage: node src/cli.ts mint-canary --type <${PLANTED_MINT_TYPES.join('|')}> --label <name> --origin <https://...> [--seed <seed>]`;
+  if (!type || !(PLANTED_MINT_TYPES as readonly string[]).includes(type) || !flags.label || !flags.origin) {
+    console.error(usage);
+    process.exitCode = 1;
+    return;
+  }
+  if (isPlaceholderSeed(seed)) {
+    console.error('TARPIT_SEED is missing or a placeholder: set it in .env or pass --seed (the deployed seed, or tags will not verify).');
+    process.exitCode = 1;
+    return;
+  }
+  if (!normalizePlantedOrigin(flags.origin)) {
+    console.error('--origin must be an https:// URL (http:// only for localhost).');
+    process.exitCode = 1;
+    return;
+  }
+  try {
+    const minted = await mintPlantedCanary(seed, type, flags.label, flags.origin);
+    // Notes go to stderr so `mint-canary ... > .mcp.json` writes a clean, valid file
+    console.error(`# TokenMire planted canary: ${minted.kind}/${minted.label} (never expires; any request to it is CRITICAL)`);
+    console.error(`# Trigger URL: ${minted.url}`);
+    console.error(`# Save as: ${minted.filename}`);
+    process.stdout.write(minted.content);
+  } catch (err) {
+    console.error((err as Error).message);
+    console.error(usage);
+    process.exitCode = 1;
+  }
+}
+
+async function runDoctor(flags: Record<string, string>): Promise<void> {
   const envFile = flags.env ? path.resolve(process.cwd(), flags.env) : path.resolve(process.cwd(), '.env');
   const fileEnv = loadDotEnvIfPresent(envFile);
   const mergedEnv: Record<string, string | undefined> = { ...fileEnv, ...process.env };
@@ -144,6 +240,9 @@ function runDoctor(flags: Record<string, string>): void {
   if (!report.ok) {
     process.exitCode = 1;
   }
+  if (flags.compare && !(await runCompare(flags.compare, mergedEnv))) {
+    process.exitCode = 1;
+  }
 }
 
 const { cmd, flags } = parseArgs(process.argv.slice(2));
@@ -153,7 +252,9 @@ const envWithDotEnv: Record<string, string | undefined> = { ...fileEnv, ...proce
 if (cmd === 'init') {
   await runInit(flags);
 } else if (cmd === 'doctor') {
-  runDoctor(flags);
+  await runDoctor(flags);
+} else if (cmd === 'mint-canary') {
+  await runMintCanary(flags, envWithDotEnv);
 } else if (cmd === 'paths') {
   const config = configFromEnv({
     ...envWithDotEnv,
@@ -235,7 +336,8 @@ if (cmd === 'init') {
 } else {
   console.log('TokenMire CLI — Usage:');
   console.log('  node src/cli.ts init [--non-interactive] [--org acme] [--out .env]');
-  console.log('  node src/cli.ts doctor [--env .env]');
+  console.log('  node src/cli.ts doctor [--env .env] [--compare https://your-origin.example/]');
+  console.log('  node src/cli.ts mint-canary --type <mcp|kubeconfig|webhook|s3|env> --label <name> --origin <https://...> [--seed <seed>]');
   console.log('  node src/cli.ts paths --seed <unique-seed> [--org acme] [--per 6] [--rotate 24]');
   console.log('  node src/cli.ts test-alert [--format slack|discord|pagerduty|generic] [--webhook <url> --send]');
   console.log('  node src/server.ts');
