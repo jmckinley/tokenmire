@@ -1,6 +1,6 @@
 # Security Policy & Disclaimer
 
-> **IMPORTANT DISCLAIMER — NO WARRANTY, NO LIABILITY, NO LEGAL ADVICE:**
+> **IMPORTANT DISCLAIMER: NO WARRANTY, NO LIABILITY, NO LEGAL ADVICE.**
 > TokenMire is provided strictly **"AS IS"** under the [MIT License](./LICENSE) with **no warranties or guarantees of any kind**. Nothing in this document or repository constitutes legal, regulatory, or professional security advice. You deploy and operate this software **entirely at your own risk** and are solely responsible for verifying authorization, compliance with applicable laws and provider terms, and operational impact in your environment.
 
 ---

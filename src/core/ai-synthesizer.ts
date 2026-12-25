@@ -17,10 +17,10 @@ export interface AiSynthesisRequest {
 }
 
 /**
- * Nimble, zero-dependency AI Decoy Synthesizer.
+ * Small, zero-dependency AI decoy synthesizer.
  * Uses cheap/fast models (e.g. Gemini Flash-Lite or OpenAI-compatible endpoints)
  * with aggressive caching + a strict hourly call cap so the defender's cost stays
- * near-zero while ARTEX's frontier LLM burns massive tokens chasing tailored decoys.
+ * near zero while ARTEX's frontier LLM spends tokens chasing domain-specific decoys.
  */
 export class AiDecoySynthesizer {
   private readonly cache = new Map<string, string>();
@@ -59,7 +59,7 @@ export class AiDecoySynthesizer {
       return null;
     }
 
-    // Cache keyed by (seed, windowId, epoch, category, path, method, depth) — omits attackerSnippet to prevent cache-busting DoS
+    // Cache keyed by (seed, windowId, epoch, category, path, method, depth). attackerSnippet is left out so attackers cannot bust the cache (DoS).
     const cacheKey = `${config.seed}|w${req.windowId ?? 0}|e${req.epoch ?? 0}|${req.category}|${req.path}|${req.method}|d${req.depth ?? 1}`;
     const cached = this.cache.get(cacheKey);
     if (cached) {

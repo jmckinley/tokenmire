@@ -506,7 +506,7 @@ export function matchDecoyUrl(
     };
   }
 
-  // Graceful overlap for the previous post-attack epoch (keeps active trapped sessions seamless)
+  // Overlap with the previous post-attack epoch so active trapped sessions keep working
   if (epoch > 0) {
     const prevEpochCatalog = buildDecoyCatalog(config, nowMs, epoch - 1);
     const prevEpochMatch = prevEpochCatalog.byPath.get(normalized);

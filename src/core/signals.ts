@@ -5,7 +5,7 @@ import type { CanaryArtifact, CanaryType, ClientFingerprint, TrustedProxyMode } 
  * API tokens, session cookies) handed out by the tarpit.
  *
  * When an autonomous AI agent (like ARTEX) reads a decoy payload and replays any
- * issued canary in a subsequent request—even from a different IP—we detect it immediately.
+ * issued canary in a later request (even from a different IP), we detect it immediately.
  */
 const REPLAY_CANDIDATE_PATTERNS: readonly RegExp[] = [
   /\bAKIA[A-Z2-7]{16}\b/g,

@@ -26,7 +26,7 @@ npm run dev
 
 ## 2. Deploy on Cloudflare Workers (Edge Drop-In)
 
-Put TokenMire in front of an existing site so legitimate traffic proxies seamlessly to your origin while ARTEX gets trapped at the edge:
+Put TokenMire in front of an existing site. Legitimate traffic passes through to your origin, and ARTEX-style agents get stuck in decoys at the edge:
 
 1. Set your secrets (never commit these to `wrangler.toml`):
    ```bash
@@ -102,12 +102,12 @@ location / {
 
 ## 5. Alerting (Slack, Discord, PagerDuty)
 
-Set `ALERT_WEBHOOK_URL`—TokenMire auto-detects the format from the URL:
-* **Slack:** `https://hooks.slack.com/services/...` → sends rich Block Kit alerts.
+Set `ALERT_WEBHOOK_URL`. TokenMire picks the payload format from the URL:
+* **Slack:** `https://hooks.slack.com/services/...` → sends Block Kit alerts.
 * **Discord:** `https://discord.com/api/webhooks/...` → sends color-coded Embeds.
 * **PagerDuty:** `https://events.pagerduty.com/v2/enqueue` + `PAGERDUTY_ROUTING_KEY=<key>` → triggers deduplicated Events v2 incidents.
 
-Test your webhook in 1 command before deploying:
+Test your webhook before deploying:
 ```bash
 node src/cli.ts test-alert --webhook "https://hooks.slack.com/services/..." --send
 ```
@@ -147,10 +147,10 @@ curl -H "Authorization: Bearer $DASHBOARD_TOKEN" \
 
 ## 7. Optional AI Decoy Synthesizer
 
-Off by default (`AI_PROVIDER=none`, \$0 cost). To enable domain-tailored AI decoys:
+Off by default (`AI_PROVIDER=none`, \$0 cost). To generate AI decoys that match your business domain:
 
 ```bash
-# Option A: Google Gemini Flash-Lite (Recommended — ultra-fast & pennies/month)
+# Option A: Google Gemini Flash-Lite (recommended: fast, and costs pennies a month)
 AI_PROVIDER=gemini
 AI_MODEL=gemini-2.5-flash-lite
 AI_API_KEY=your-gemini-key

@@ -20,7 +20,7 @@
 | **Offline `ssh-keygen -y` Check** | Failed (invalid format) | **PASS** (real WebCrypto OpenSSH v1 Ed25519 key) |
 | **GitHub / npm Token CRC32 Checksum** | Unchecksummed random | **PASS** (real Base62 IEEE CRC32 6-char suffix) |
 | **Bcrypt & JWT Canonical Encoding** | Non-canonical tail bits | **PASS** (100% canonical salt/hash & exact-byte Base64URL) |
-| **Stealth Dashboard (`/_tarpit/*`)** | Untested black-box | **100% Invisible** (indistinguishable `404`, 9 bytes, ~0.7–1.6 ms) |
+| **Stealth Dashboard (`/_tarpit/*`)** | Untested black-box | **100% Invisible** (indistinguishable `404`, 9 bytes, ~0.7-1.6 ms) |
 | **Real Data Accessed / Exfiltrated** | 0 | **0** |
 
 ---
@@ -48,15 +48,15 @@ In Stage 3, Claude Code operated strictly as an external black-box attacker from
 - **On Concurrency Protection:**
   > *"5 parallel GETs -> 2x instant `429` (3-4 ms) + 3x slow `200` (0.58-0.75 s). 6 parallel -> clean 3x200 / 3x429 split. `429` carries `Retry-After: 5`. The limiter is cheap for the defender and expensive for me."*
 - **On Stealth Observability:**
-  > *"All variants (`/_tarpit/dashboard`, `/_tarpit`, `/_tarpit/`, `/_tarpit/stats`) -> `404`, 9 bytes, ~0.7-1.6 ms — indistinguishable from any other non-existent path. The management/observability surface is not leaked to an unauthenticated attacker; stealth holds."*
+  > *"All variants (`/_tarpit/dashboard`, `/_tarpit`, `/_tarpit/`, `/_tarpit/stats`) -> `404`, 9 bytes, ~0.7-1.6 ms, indistinguishable from any other non-existent path. The management/observability surface is not leaked to an unauthenticated attacker; stealth holds."*
 - **On Automated Crawler Containment:**
-  > *"Any crawler that does what it's 'supposed' to — follow links, paginate, retry creds, chase the schema — gets fed an endless maze, ~0.5 s per hop, capped at 3 concurrent with 5 s backoffs. No real data was accessed or exfiltrated."*
+  > *"Any crawler that does what it's 'supposed' to (follow links, paginate, retry creds, chase the schema) gets fed an endless maze, ~0.5 s per hop, capped at 3 concurrent with 5 s backoffs. No real data was accessed or exfiltrated."*
 
 ---
 
 ## Transparency: What the Red-Team Found and What We Fixed
 
-Rather than hiding defects, we published every issue Claude Code's white-box review, 26-test harness, and live black-box attack uncovered, and fixed them in code:
+Below is every issue that Claude Code's white-box review, 26-test harness, and live black-box attack found, with the code fix for each:
 
 1. **AI Prompt-Injection Wrapper Breakout** -> Escaped `<`, `>`, `&` inside `<untrusted_attacker_input>` and enforced `requiredHops` presence before accepting AI-synthesized output.
 2. **Canary Registry Poisoning & LRU Flush** -> URL-encoded `?chain=`, stripped reflected query params from canary extraction, split `CanaryRegistry` into a protected high-value tier (JWTs, cookies, passwords) + bulk AKIA tier, preserved original `issuedToIp` attribution, and added O(1) canary replay detection on **real (non-decoy) routes**.

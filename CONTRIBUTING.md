@@ -1,14 +1,14 @@
 # Contributing to TokenMire
 
-Thank you for helping improve **TokenMire**! This project is released purely as free, MIT-licensed open source for defenders and researchers to fork, customize, and enhance.
+Thanks for helping improve **TokenMire**. It is free, MIT-licensed open source. Fork it, change it, and send improvements back.
 
 ---
 
 ## Core Design Principles
 
-1. **Zero Runtime Dependencies in `src/core/`:** Keep the core engine pure TypeScript using standard Web APIs (`Request`, `Response`, `ReadableStream`, `fetch`, `CompressionStream`) so it runs identically on Node.js, Cloudflare Workers, Deno, Bun, and edge runtimes.
+1. **Zero Runtime Dependencies in `src/core/`:** Keep the core engine plain TypeScript on standard Web APIs (`Request`, `Response`, `ReadableStream`, `fetch`, `CompressionStream`) so it runs identically on Node.js, Cloudflare Workers, Deno, Bun, and edge runtimes.
 2. **Strictly Passive Deception Only:** No counter-exploitation, no "hacking back," no remote payload execution, and no offensive prompt-injection attacks.
-3. **Anti-Fingerprinting First:** Never add static `X-*` tarpit headers, hardcoded trap URLs, or predictable boilerplate strings that offensive frameworks can easily blocklist.
+3. **Anti-Fingerprinting First:** Never add static `X-*` tarpit headers, hardcoded trap URLs, or predictable boilerplate strings that offensive frameworks can blocklist.
 4. **High Test Coverage:** Keep `npm run test:coverage` green (`>= 90%` line and function coverage).
 
 ---
@@ -20,6 +20,9 @@ Requires **Node.js >= 22.18**:
 ```bash
 # Run all tests with V8 coverage thresholds
 npm run test:coverage
+
+# Full harness (tests + coverage + CLI smoke tests)
+npm run verify
 
 # Preview polymorphic decoy paths for any seed
 node src/cli.ts paths --seed "dev-seed-123" --org acme
@@ -48,7 +51,7 @@ npm run doctor
 
 1. Fork the repo and create a feature branch (`git checkout -b feat/your-enhancement`).
 2. Add or update unit/regression tests in `tests/`.
-3. Verify `npm run test:coverage` passes with 0 failures.
+3. Check that `npm run verify` passes with 0 failures. If you touched `src/adapters/cloudflare.ts`, also run `npm run verify:workerd`.
 4. Open a Pull Request describing *what* you enhanced and *why*.
 
 All contributions are licensed under the project's [MIT License](./LICENSE) (provided AS-IS, no warranty, no liability).

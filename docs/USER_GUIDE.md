@@ -39,14 +39,14 @@ TokenMire is a **strictly passive**, zero-dependency deception engine. It never 
 
 ### Infrastructure & Workflow Lures (v1.2 / v1.3)
 - **S3-Compatible Object Store (`s3_lure`):** MinIO/Ceph-flavored path-style S3 endpoint referenced via `S3_ENDPOINT_URL` in `.env` and `.tfstate`. Verifies real **WebCrypto AWS SigV4** signatures against HMAC `AKIA` pool pairs or your BYO honey AWS pair (`403` XML on invalid/missing signatures; `200` sorted `ListBucketResult` XML with `max-keys`/`delimiter=/` `<CommonPrefixes>`, `?location`, real RFC 1321 MD5 `ETag` headers, and HTTP `Range` `206`/`416` on `GetObject`).
-- **Kubernetes API (`k8s_api`):** Referenced by the `.kube/config` decoy (`server:` points to a Rancher/Teleport-style proxied HTTPS path with no fake CA). Serves `/version` (`1.30–1.32`), `/api`, `/apis` (both classic discovery and `kubectl` v1.27–1.36+ **Aggregated Discovery** negotiating `v2` vs `v2beta1` `APIGroupDiscoveryList`), `/api/v1` (`APIResourceList`), `/api/v1/namespaces`, and `/api/v1/namespaces/<ns>/secrets` with `Audit-Id` headers and Kubernetes `Status` error objects.
+- **Kubernetes API (`k8s_api`):** Referenced by the `.kube/config` decoy (`server:` points to a Rancher/Teleport-style proxied HTTPS path with no fake CA). Serves `/version` (`1.30` to `1.32`), `/api`, `/apis` (both classic discovery and `kubectl` v1.27 to 1.36+ **Aggregated Discovery** negotiating `v2` vs `v2beta1` `APIGroupDiscoveryList`), `/api/v1` (`APIResourceList`), `/api/v1/namespaces`, and `/api/v1/namespaces/<ns>/secrets` with `Audit-Id` headers and Kubernetes `Status` error objects.
 - **Async Export Job Polling (`export_job`):** Linked from admin logins and labyrinth pages. `POST` returns `202 Accepted` with a unique HMAC-signed `job_id`; `GET` transitions deterministically from `queued` -> `processing` -> `completed` (linking to a labyrinth export hop) -> `410 Gone` after 1 hour. Unsigned/tampered IDs return `404`.
 
 ---
 
 ## 4. Bring-Your-Own (BYO) Real Honey Credentials
 
-Fake keys tested directly against real AWS or GitHub APIs are invisible to any web honeypot. TokenMire v1.2 lets you weave **your own zero-permission, provider-monitored honey keys** into decoys with zero outbound calls:
+Fake keys tested directly against real AWS or GitHub APIs are invisible to any web honeypot. TokenMire v1.2 can embed **your own zero-permission, provider-monitored honey keys** in decoys, with no outbound calls:
 
 ```bash
 # Example: zero-permission AWS IAM user monitored in CloudTrail
@@ -89,7 +89,7 @@ node src/cli.ts mint-canary --type webhook --label finance-wiki --origin https:/
 
 ## 6. Stealth Dashboard, Alerts & 7 SIEM Feeds
 
-When `DASHBOARD_TOKEN` is set, TokenMire exposes an invisible control plane under `ADMIN_PATH_PREFIX` (default `/_tarpit`). Unauthenticated requests return a plain `404` indistinguishable from any missing route.
+When `DASHBOARD_TOKEN` is set, TokenMire serves a hidden admin surface under `ADMIN_PATH_PREFIX` (default `/_tarpit`). Unauthenticated requests return a plain `404` indistinguishable from any missing route.
 
 ### Accessing the Dashboard & Feeds
 
@@ -111,7 +111,7 @@ curl -H "Authorization: Bearer $DASHBOARD_TOKEN" http://localhost:8787/_tarpit/s
 
 ### Filtered WAF Blocklist Feed (`/_tarpit/siem/ioc`)
 
-Filter the pull IOC feed cleanly (invalid parameter values fail closed with `400 Bad Request`):
+Filter the pull IOC feed with query parameters. Invalid values fail closed with `400 Bad Request`:
 
 ```bash
 curl -H "Authorization: Bearer $DASHBOARD_TOKEN" \
@@ -123,6 +123,17 @@ curl -H "Authorization: Bearer $DASHBOARD_TOKEN" \
 - `ttl_sec`: integer `1..604800` (up to 7 days)
 
 > **Operational Tip:** Never link TokenMire decoy URLs inside public HTML `<img>` tags or public pages, and pair automated WAF blocking with credential-bearing canary replays or rate limits to prevent cross-site blocklist poisoning.
+
+### Quick Health Check for a Live Deployment
+
+`scripts/soak-report.ts` makes one authenticated read of `/_tarpit/api/stats` and prints a short summary: totals, severities, top IPs, canary replays and MITRE techniques. The token goes in a Bearer header only, never in the URL.
+
+```bash
+DASHBOARD_TOKEN=... node scripts/soak-report.ts https://your-host.example
+node scripts/soak-report.ts https://your-host.example --token <token> --prefix /_tarpit --top 5 --json
+```
+
+It exits `0` on success and `1` on any error, so you can run it from cron or CI after a soak period.
 
 ### Push Webhooks & Push SIEM
 - Set `ALERT_WEBHOOK_URL` (auto-detects Slack Block Kit, Discord Embeds, PagerDuty Events v2, or generic JSON). Test with:
@@ -140,7 +151,7 @@ curl -H "Authorization: Bearer $DASHBOARD_TOKEN" \
   - `medium`: initial decoy hit, passive async job poll.
   - `high`: labyrinth hop followed, foreign LLM key probe, async export job requested.
   - `critical`: any canary replay, credential submission, MCP tool call, LLMJacking inference attempt, S3 SigV4 bucket/object access, K8s secrets read, planted canary hit, or sustained autonomous loop.
-- **MITRE ATT&CK & MITRE Engage:** Every event includes `mitreAttack` (e.g., `T1595.002` Active Scanning, `T1552.001` Credentials In Files, `T1552.007` Container API, `T1528` Steal Application Access Token, `T1530` Data from Cloud Storage, `T1613` Container Discovery, `T1496.004` Cloud Service Hijacking) and `mitreEngage` (`Expose`, `Elicit`, `Affect`), mapped natively into ECS `threat.*`, OCSF `finding_info.attacks`, CEF `cs4`, and STIX 2.1 `attack-pattern` objects.
+- **MITRE ATT&CK & MITRE Engage:** Every event includes `mitreAttack` (e.g., `T1595.002` Active Scanning, `T1552.001` Credentials In Files, `T1552.007` Container API, `T1528` Steal Application Access Token, `T1530` Data from Cloud Storage, `T1613` Container Discovery, `T1496.004` Cloud Service Hijacking) and `mitreEngage` (`Expose`, `Elicit`, `Affect`), mapped into ECS `threat.*`, OCSF `finding_info.attacks`, CEF `cs4`, and STIX 2.1 `attack-pattern` objects.
 
 ---
 
@@ -153,7 +164,9 @@ node src/cli.ts doctor --compare https://origin.com/  # Diff origin vs decoy hea
 node src/cli.ts paths --seed <seed> --org acme        # Preview current polymorphic catalog
 node src/cli.ts mint-canary --type mcp --label dev --origin https://origin.com
 node src/cli.ts test-alert --format slack             # Preview or send test alert
-npm run verify                                        # Run all 505 tests + V8 coverage + CLI smoke
+npm run verify                                        # Run all 512 tests + V8 coverage + CLI smoke
+npm run verify:workerd                                # End-to-end suite on real workerd (wrangler dev --local)
+node scripts/soak-report.ts https://your-host.example # Summarize a live deployment's stats
 ```
 
 ### Common Troubleshooting

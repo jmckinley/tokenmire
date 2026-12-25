@@ -1379,7 +1379,7 @@ export class TarpitEngine {
             },
           });
 
-    // Optional nimble AI synthesis for 200 OK decoy payloads (cached + budget-capped, seamless fallback)
+    // Optional AI synthesis for 200 OK decoy payloads (cached, budget-capped, falls back to local output)
     // Skipped for admin_portal POST: cached AI output would overwrite the fresh per-login session_id/access_token
     if (
       payload.status === 200 &&
@@ -1445,7 +1445,7 @@ export class TarpitEngine {
     const estTokens = upperMethod === 'HEAD' ? 0 : Math.ceil(payload.body.length / 4);
     const nowIso = new Date(nowMs).toISOString();
 
-    // High-leverage signals: canary replay, behavioral cadence/fan-out, and TLS JA4/ASN fingerprint
+    // Strongest signals: canary replay, behavioral cadence/fan-out, and TLS JA4/ASN fingerprint
     const cadence = this.cadenceTracker.recordAndAssess(ip, nowMs);
     const fingerprint = this.scrubFingerprint(extractClientFingerprint(request, this.config.trustedProxy));
 

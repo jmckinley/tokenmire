@@ -42,7 +42,7 @@ Open `http://localhost:8787/_tarpit/dashboard` (using your `DASHBOARD_TOKEN` fro
 2. **Syntactically Valid Content Traps (7 Categories)**
    * **Crypto, SSH & Cloud Keys:** OpenSSH v1 PEM (`id_ed25519`), PKCS#8 TLS `.key`, Kubernetes `.kube/config`, Base32 `[A-Z2-7]` AWS `AKIA` keys, and decodable Base64URL JSON JWTs (`alg`, `typ`, `sub`, `iss`, `exp`).
    * **Infra & CI/CD Secrets:** Terraform v4 `.tfstate` (RDS + IAM + S3), `.git/config` (`ghp_` tokens), `.npmrc` (`npm_` tokens), and `.env`/YAML/TOML/INI configs.
-   * **Accounts, Dumps & Recovery:** Seed admin passwords and 8-digit MFA recovery codes linked to live decoy login portals, SQL/CSV/JSONL dumps (with real `.gz` streams), bcrypt hashes, OpenAPI/GraphQL schemas, and `405`/`400` responses for bad methods—no bespoke `X-*` tarpit headers.
+   * **Accounts, Dumps & Recovery:** Seed admin passwords and 8-digit MFA recovery codes linked to live decoy login portals, SQL/CSV/JSONL dumps (with real `.gz` streams), bcrypt hashes, OpenAPI/GraphQL schemas, and `405`/`400` responses for bad methods. No custom `X-*` tarpit headers.
 3. **Optional AI Decoy Synthesis**
    * Off by default (`AI_PROVIDER=none`, $0 API cost). Optionally connect `gemini` (`gemini-2.5-flash-lite`) or `openai` (OpenAI, Groq, OpenRouter, or local Ollama) with caching and a strict `AI_MAX_CALLS_PER_HOUR` cap.
 4. **Closed-Loop Canary Replay & Behavioral Signals**
@@ -100,12 +100,16 @@ npm run doctor                                   # Preflight config validator (p
 node src/cli.ts doctor --compare https://your-origin.example/   # Diff origin vs decoy response headers
 node src/cli.ts mint-canary --type mcp --label ci-laptop --origin https://your-origin.example > .mcp.json
 npm run dev                                      # Start local server (auto-loads .env)
-npm run verify                                   # Full verification harness (505 tests, >=90% V8 coverage, CLI init/doctor)
-npm run test:coverage                            # Run 505 tests with V8 coverage thresholds
+npm run verify                                   # Full harness: 512 tests, 90% V8 coverage gate (currently 98.1%), CLI init/doctor
+npm run test:coverage                            # Run the 512 tests with V8 coverage thresholds
+npm run verify:workerd                           # Run the Cloudflare adapter on real workerd (wrangler dev --local) and test it end to end
 node src/cli.ts paths --seed <seed> --org acme   # Preview polymorphic decoy catalog
 node src/cli.ts test-alert --format slack        # Preview or send a test alert (--webhook <url> --send)
 node scripts/demo-attack.ts http://localhost:8787 # Simulate an automated agent loop
+node scripts/soak-report.ts https://your-host.example # One-shot summary of a live deployment's /_tarpit/api/stats
 ```
+
+`npm run verify:workerd` needs `npx wrangler` and `curl` on your PATH. It starts the Worker locally with a KV namespace and a SQLite-backed `TokenMireStateDO`, so it catches runtime differences that the Node test suite cannot. `scripts/soak-report.ts` reads `DASHBOARD_TOKEN` from the environment (or `--token`), sends it only as a Bearer header, and prints top IPs, severities, canary replays and MITRE techniques. Add `--json` for machine-readable output.
 
 ## Contributing, Red-Team Decks & Video
 * **Want to contribute?** See [CONTRIBUTING.md](./CONTRIBUTING.md) for the codebase map and enhancement ideas (Vercel/Fastly adapters, Durable Object centralized dashboard, CrowdSec feeds).

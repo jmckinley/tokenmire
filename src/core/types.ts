@@ -117,11 +117,11 @@ export interface TarpitConfig {
   trustedProxy: TrustedProxyMode;
   /** Number of trusted reverse-proxy hops when trustedProxy='xff' (extracts Nth IP from the right; default 1). */
   trustedProxyHops: number;
-  /** Optional headers to mirror from your real origin so decoy responses blend seamlessly. */
+  /** Optional headers to mirror from your real origin so decoy responses look like the rest of your site. */
   mirrorHeaders?: Record<string, string>;
   /** Optional upstream origin to proxy legitimate non-decoy requests to. */
   upstreamOrigin?: string;
-  /** Optional AI provider ('none' | 'gemini' | 'openai') for dynamically synthesized domain-tailored decoys. */
+  /** Optional AI provider ('none' | 'gemini' | 'openai') for synthesized decoys that match your domain. */
   aiProvider: AiProvider;
   /** API key for the chosen AI provider (kept server-side). */
   aiApiKey?: string;
@@ -133,7 +133,7 @@ export interface TarpitConfig {
   aiBusinessContext?: string;
   /** Strict cap on outbound AI synthesis calls per hour (protects defender's bill; cache handles repeats). */
   aiMaxCallsPerHour: number;
-  /** Timeout in ms before falling back seamlessly to the local deterministic generator. */
+  /** Timeout in ms before falling back to the local deterministic generator. */
   aiTimeoutMs: number;
   /** Bearer/query token to enable the stealth live dashboard and SIEM pull feeds (unset = disabled / 404). */
   dashboardToken?: string;

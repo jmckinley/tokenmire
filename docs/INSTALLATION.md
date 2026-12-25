@@ -21,7 +21,7 @@ git clone https://github.com/jmckinley/tokenmire.git
 cd tokenmire
 ```
 
-Verify everything passes locally before deploying (runs 505 tests, >=90% V8 coverage, and CLI smoke tests in ~12 seconds):
+Check that everything passes locally before you deploy. This runs 512 tests with a 90% V8 coverage gate (currently 98.1%), plus CLI smoke tests, in about 12 seconds:
 
 ```bash
 npm run verify
@@ -37,7 +37,7 @@ npm run verify
 npm run init
 ```
 
-The interactive wizard generates cryptographically random `TARPIT_SEED` and `DASHBOARD_TOKEN` values and writes `.env` with file permissions `0600`.
+The wizard generates random `TARPIT_SEED` and `DASHBOARD_TOKEN` values and writes `.env` with file permissions `0600`.
 
 ### Step 2: Validate Configuration
 
@@ -49,7 +49,7 @@ Fix any `[FAIL]` items and review `[WARN]` items before starting.
 
 ### Step 3: Match Your Real Site's Headers (Recommended)
 
-Compare your production origin's headers against TokenMire's decoy headers to generate a safe `MIRROR_HEADERS_JSON` snippet (per-request headers like `Set-Cookie`, `Date`, `ETag`, `CF-RAY`, and `Content-Encoding` are automatically excluded):
+Compare your production origin's headers against TokenMire's decoy headers to generate a safe `MIRROR_HEADERS_JSON` snippet (per-request headers like `Set-Cookie`, `Date`, `ETag`, `CF-RAY`, and `Content-Encoding` are left out):
 
 ```bash
 node src/cli.ts doctor --compare https://your-production-site.example/
@@ -142,6 +142,16 @@ To unify `/_tarpit/api/stats` and pull `/_tarpit/siem/*` across every Cloudflare
 3. Authenticated stats/SIEM responses will carry `X-TokenMire-State: global` when served from `TARPIT_DO`, or `X-TokenMire-State: local` if falling back fail-open to local isolate state.
 
 ### Step 6: Deploy and Verify
+
+Before the first deploy, you can run the Worker on the real workerd runtime:
+
+```bash
+npm run verify:workerd
+```
+
+This starts `wrangler dev --local` with a local KV namespace and a SQLite-backed `TokenMireStateDO`, runs an end-to-end suite against it (stealth admin routes, login, strict auth, MCP, LLM gateway, S3 via `curl --aws-sigv4`, Kubernetes, export jobs, planted canaries and the Durable Object feeds), then shuts everything down. It needs `npx wrangler` and `curl` on your PATH.
+
+Then deploy:
 
 ```bash
 npx wrangler deploy
