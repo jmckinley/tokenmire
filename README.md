@@ -9,7 +9,7 @@
 
 A zero-dependency passive tarpit and deception utility built to slow down autonomous offensive AI agents (such as ARTEX, ScopeWeaver, AntiFox, and PentAGI), consume their LLM token budgets, and emit MITRE-enriched SIEM and alert telemetry.
 
-**Documentation:** **[Installation Guide](./docs/INSTALLATION.md)** · **[User & Operator Guide](./docs/USER_GUIDE.md)** · **[Integration Recipes](./docs/SETUP.md)** · **[v1.2.0 Release & Red-Team Deck](https://github.com/jmckinley/tokenmire/releases/tag/v1.2.0)** · **[Landing Page](https://jmckinley.github.io/tokenmire/)**
+**Documentation:** **[Installation Guide](./docs/INSTALLATION.md)** · **[User & Operator Guide](./docs/USER_GUIDE.md)** · **[Integration Recipes](./docs/SETUP.md)** · **[Overview & Comparison Deck](./docs/TokenMire-Overview-Deck.pdf)** · **[v1.3.0 Release](https://github.com/jmckinley/tokenmire/releases/tag/v1.3.0)** · **[Landing Page](https://jmckinley.github.io/tokenmire/)**
 
 > **Disclaimer:** TokenMire is provided **"AS IS"** with **no warranty and no liability** (see [LICENSE](./LICENSE) and [Disclaimer](#disclaimer--limitation-of-liability) below). It is not legal or security advice and does not guarantee prevention or detection of any attack. Deploy only on infrastructure you own or are authorized to protect, at your own risk.
 
@@ -111,8 +111,9 @@ node scripts/soak-report.ts https://your-host.example # One-shot summary of a li
 
 `npm run verify:workerd` needs `npx wrangler` and `curl` on your PATH. It starts the Worker locally with a KV namespace and a SQLite-backed `TokenMireStateDO`, so it catches runtime differences that the Node test suite cannot. `scripts/soak-report.ts` reads `DASHBOARD_TOKEN` from the environment (or `--token`), sends it only as a Bearer header, and prints top IPs, severities, canary replays and MITRE techniques. Add `--json` for machine-readable output.
 
-## Contributing, Red-Team Decks & Videos
+## Contributing, Decks & Videos
 * **Want to contribute?** See [CONTRIBUTING.md](./CONTRIBUTING.md) for the codebase map and enhancement ideas (Vercel/Fastly adapters, Durable Object centralized dashboard, CrowdSec feeds).
+* **Product Overview & Competitive Comparison Deck (8 Slides, PDF):** [TokenMire-Overview-Deck.pdf](https://github.com/jmckinley/tokenmire/releases/download/v1.3.0/TokenMire-Overview-Deck.pdf) ([local copy](./docs/TokenMire-Overview-Deck.pdf))
 * **Live Attack Walkthrough Video (v1.3.0, 5 Scenarios, 1080p):** [TokenMire-Live-Demo.mp4](https://github.com/jmckinley/tokenmire/releases/download/v1.3.0/TokenMire-Live-Demo.mp4)
 * **Red-Team Summary PDF (v1.2.0, 7 Rounds):** [TokenMire-RedTeam-Deck.pdf](https://github.com/jmckinley/tokenmire/releases/download/v1.2.0/TokenMire-RedTeam-Deck.pdf)
 * **Live Attack Case Study PDF:** [TokenMire-Live-Attack-Deck.pdf](https://github.com/jmckinley/tokenmire/releases/download/v1.2.0/TokenMire-Live-Attack-Deck.pdf)

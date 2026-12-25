@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>TokenMire v1.3.0: Overview, Relevance, and Competitive Landscape</title>
+<style>
+  @page { size: 1280px 720px; margin: 0; }
+  * { box-sizing: border-box; }
+  :root {
+    --bg: #070d1a;
+    --panel: #0f172a;
+    --panel2: #111c33;
+    --border: #1e293b;
+    --text: #f8fafc;
+    --muted: #94a3b8;
+    --green: #10b981;
+    --blue: #38bdf8;
+    --amber: #f59e0b;
+    --red: #f87171;
+    --purple: #a78bfa;
+  }
+  html, body {
+    margin: 0; padding: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
+  .slide {
+    width: 1280px; height: 720px; padding: 48px 60px 38px;
+    position: relative; overflow: hidden;
+    page-break-after: always; break-after: page;
+    background: radial-gradient(circle at 88% 12%, rgba(56,189,248,0.10), transparent 42%),
+                radial-gradient(circle at 12% 90%, rgba(16,185,129,0.08), transparent 45%),
+                var(--bg);
+    display: flex; flex-direction: column;
+  }
+  .slide:last-child { page-break-after: auto; break-after: auto; }
+  .eyebrow {
+    font-size: 12.5px; font-weight: 700; letter-spacing: 0.14em;
+    text-transform: uppercase; color: var(--green); margin-bottom: 10px;
+  }
+  h1 { margin: 0 0 14px; font-size: 46px; line-height: 1.12; letter-spacing: -0.025em; font-weight: 800; }
+  h2 { margin: 0 0 14px; font-size: 31px; line-height: 1.18; letter-spacing: -0.02em; font-weight: 800; }
+  h3 { margin: 0 0 8px; font-size: 16px; font-weight: 700; color: #e2e8f0; }
+  .lead { font-size: 18px; color: #cbd5e1; line-height: 1.48; max-width: 1020px; margin: 0 0 22px; }
+  .footer {
+    margin-top: auto; display: flex; justify-content: space-between; align-items: center;
+    font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); padding-top: 11px;
+  }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 13px; padding: 18px 20px; }
+  .accent-green { border-top: 3px solid var(--green); }
+  .accent-blue { border-top: 3px solid var(--blue); }
+  .accent-amber { border-top: 3px solid var(--amber); }
+  .accent-red { border-top: 3px solid var(--red); }
+  .kpi-lbl { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+  .kpi-val { font-size: 36px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.1; margin: 6px 0 5px; }
+  .kpi-sub { font-size: 13px; color: #cbd5e1; line-height: 1.42; }
+  .pill { display: inline-block; padding: 5px 13px; border-radius: 999px; font-size: 12.8px; font-weight: 700; margin-right: 8px; }
+  .pill-green { background: rgba(16,185,129,0.16); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.4); }
+  .pill-blue { background: rgba(56,189,248,0.14); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.35); }
+  .pill-amber { background: rgba(245,158,11,0.14); color: #fcd34d; border: 1px solid rgba(245,158,11,0.35); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8.5px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); }
+  td { color: #e2e8f0; }
+  .yes { color: #34d399; font-weight: 700; }
+  .part { color: #fbbf24; font-weight: 700; }
+  .no { color: #94a3b8; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+    font-size: 12px; background: rgba(56,189,248,0.12); color: #93c5fd;
+    padding: 1.5px 5px; border-radius: 4px;
+  }
+  pre {
+    margin: 0; background: #060b14; border: 1px solid var(--border); border-radius: 10px;
+    padding: 14px 16px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+    font-size: 12.2px; line-height: 1.5; color: #cbd5e1;
+  }
+  ul { margin: 6px 0 0; padding-left: 18px; font-size: 13.8px; color: #cbd5e1; line-height: 1.5; }
+  li { margin-bottom: 7px; }
+  .green { color: var(--green); } .blue { color: var(--blue); } .amber { color: var(--amber); } .red { color: var(--red); }
+</style>
+</head>
+<body>
+
+<!-- SLIDE 1: COVER -->
+<section class="slide">
+  <div class="eyebrow">TokenMire v1.3.0 · Product Overview &amp; Competitive Landscape</div>
+  <div style="margin-top: 44px;">
+    <h1>TokenMire: Passive Edge Deception<br/>Built for the AI Agent Era</h1>
+    <p class="lead">
+      A free, MIT-licensed, zero-dependency honeypot and tarpit for Cloudflare Workers, Node.js, and Docker. TokenMire slows autonomous offensive AI agents, burns their token budgets on realistic decoys, and sends high-signal MITRE ATT&amp;CK alerts to your SIEM.
+    </p>
+    <div style="margin-top: 24px;">
+      <span class="pill pill-green">MIT Licensed · $0 Forever</span>
+      <span class="pill pill-blue">512 / 512 Tests (98.1% Cov)</span>
+      <span class="pill pill-amber">Real Cloudflare workerd CI · 7 Red-Team Rounds</span>
+    </div>
+  </div>
+  <div class="grid-3" style="margin-top: 44px;">
+    <div class="card accent-blue">
+      <div class="kpi-lbl">Zero Dependencies</div>
+      <div style="font-size:17px;font-weight:700;margin-top:6px;">Pure TypeScript + Web APIs</div>
+      <div class="kpi-sub" style="margin-top:4px;">Runs natively on Node.js 22.18+, Cloudflare Workers Free, Express, or Docker without <code>npm install</code>.</div>
+    </div>
+    <div class="card accent-green">
+      <div class="kpi-lbl">Strictly Passive</div>
+      <div style="font-size:17px;font-weight:700;margin-top:6px;">Zero Hack-Back Risk</div>
+      <div class="kpi-sub" style="margin-top:4px;">No prompt injection, no outbound attacks, no active retaliation. Safe to run in front of production apps.</div>
+    </div>
+    <div class="card accent-amber">
+      <div class="kpi-lbl">Stateless &amp; Polymorphic</div>
+      <div style="font-size:17px;font-weight:700;margin-top:6px;">Unique Per Deployment</div>
+      <div class="kpi-sub" style="margin-top:4px;">Paths, HMAC keys, ES256 JWKS, and AI lures derive from your private seed, eliminating static blocklists.</div>
+    </div>
+  </div>
+  <div class="footer">
+    <span>github.com/jmckinley/tokenmire · Live Demo: tokenmire.john-40d.workers.dev</span>
+    <span>01 / 08</span>
+  </div>
+</section>
+
+<!-- SLIDE 2: WHY IT IS RELEVANT NOW -->
+<section class="slide">
+  <div class="eyebrow">01 · Why TokenMire Matters Now</div>
+  <h2>Autonomous AI Agents Broke Classic Recon Economics</h2>
+  <p class="lead">
+    Traditional web scanners sprayed static wordlists and stopped on a 404. Autonomous offensive agents (ARTEX, CAIRN, PentAGI) and 2026 MCP/LLMJacking sweepers behave completely differently.
+  </p>
+  <div class="grid-2">
+    <div class="card accent-red">
+      <h3 class="red">How Modern AI Attackers Operate</h3>
+      <ul>
+        <li><strong>Schema-Driven Exploration:</strong> Agents parse OpenAPI specs, introspect GraphQL, dump MCP <code>tools/list</code> catalogs, and inspect OIDC discovery documents automatically.</li>
+        <li><strong>Credential Chaining:</strong> They extract AWS, GitHub, Kubernetes, and LLM keys from <code>.env</code> or <code>.tfstate</code> files and immediately test them against live endpoints.</li>
+        <li><strong>Static Honeypots Get Burned Fast:</strong> Hardcoded paths, fake PEMs that fail <code>openssl</code>, or inconsistent headers get spotted and skipped in seconds.</li>
+        <li><strong>WAF Alert Fatigue:</strong> Blocking noisy scanners with generic 403s tells you nothing about whether a real attacker stole and replayed credentials.</li>
+      </ul>
+    </div>
+    <div class="card accent-green">
+      <h3 class="green">How TokenMire Flips the Economics</h3>
+      <ul>
+        <li><strong>Burn Attacker Tokens &amp; Time:</strong> Every paginated labyrinth hop, GraphQL query, MCP tool call, and async export job consumes real LLM context and wall-clock minutes.</li>
+        <li><strong>Near-Zero False Positives:</strong> Legitimate users never touch unlinked decoy routes or replay synthetic canary tokens. Any replay is a 100/100 <code>CRITICAL</code> signal.</li>
+        <li><strong>Offline-Valid Fake Assets:</strong> Real WebCrypto ECDSA/Ed25519 keys, IEEE CRC32 GitHub/npm tokens, ES256 JWKS JWTs, and RFC 1321 MD5 S3 objects hold up under inspection.</li>
+        <li><strong>Runs at the Edge for $0:</strong> Deploys in 60 seconds on Cloudflare Workers Free or as Node/Express middleware with zero database required.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="footer">
+    <span>Passive deception complements patching, MFA, and WAFs with high-confidence detection</span>
+    <span>02 / 08</span>
+  </div>
+</section>
+
+<!-- SLIDE 3: WHAT TOKENMIRE DOES (CLASSIC + AI LURES) -->
+<section class="slide">
+  <div class="eyebrow">02 · What It Does: Decoy &amp; Protocol Surface</div>
+  <h2>Polymorphic Traps Across Classic Web, AI, and Cloud APIs</h2>
+  <div class="grid-3" style="margin-top: 4px;">
+    <div class="card accent-blue">
+      <h3 class="blue">7 Classic Decoy Categories</h3>
+      <ul>
+        <li><strong>Configs &amp; Secrets:</strong> <code>.env</code>, YAML, JSON, TOML, INI, Terraform v4 <code>.tfstate</code>, <code>.git/config</code>, <code>.npmrc</code>.</li>
+        <li><strong>Offline-Valid Keys:</strong> <code>openssl</code>-valid P-256 TLS keys, <code>ssh-keygen</code>-valid Ed25519 SSH keys, valid <code>.kube/config</code>.</li>
+        <li><strong>Portals &amp; Dumps:</strong> Signed 32-hex <code>_csrf</code> login forms, real <code>.sql.gz</code>/<code>.json.gz</code> streams, OpenAPI, 4 labyrinth hop grammars.</li>
+      </ul>
+    </div>
+    <div class="card accent-green">
+      <h3 class="green">AI Agent Lures (v2)</h3>
+      <ul>
+        <li><strong>MCP Server:</strong> Stateless JSON-RPC 2.0 (up to <code>2025-11-25</code>), 5-8 rotating bait tools, required-arg validation (<code>-32602</code>), zero reflection.</li>
+        <li><strong>OpenAI LLMJacking Gateway:</strong> <code>/v1/models</code> (200 on canary, 401 on foreign) and <code>/v1/chat/completions</code> (<code>429 insufficient_quota</code>, zero inference).</li>
+        <li><strong>GraphQL &amp; OIDC/JWKS:</strong> Zero-regex query-aware GraphQL resolver (fragment-doubling proof) + real ES256 JWKS verifying login JWTs.</li>
+      </ul>
+    </div>
+    <div class="card accent-amber">
+      <h3 class="amber">Cloud &amp; Infra Lures (v1.2 / v1.3)</h3>
+      <ul>
+        <li><strong>S3-Compatible Store:</strong> MinIO/Ceph path-style lure with real WebCrypto AWS SigV4 verification, sorted XML listings, MD5 <code>ETag</code>, HTTP <code>Range</code> (<code>206</code>/<code>416</code>).</li>
+        <li><strong>Kubernetes API:</strong> <code>/version</code> (1.30-1.32), <code>v2</code>/<code>v2beta1</code> Aggregated Discovery, and <code>/api/v1/namespaces/&lt;ns&gt;/secrets</code> (tested with real <code>kubectl</code> 1.36).</li>
+        <li><strong>Async Export Jobs:</strong> Stateless HMAC-signed <code>job_id</code> polling (<code>202</code> -&gt; <code>queued</code> -&gt; <code>processing</code> -&gt; <code>completed</code>).</li>
+      </ul>
+    </div>
+  </div>
+  <div class="footer">
+    <span>All paths derive from TARPIT_SEED + 24h rotation window with graceful overlap</span>
+    <span>03 / 08</span>
+  </div>
+</section>
+
+<!-- SLIDE 4: CANARIES, STRICT AUTH & SOC TELEMETRY -->
+<section class="slide">
+  <div class="eyebrow">03 · Detection, Stealth &amp; SIEM Integration</div>
+  <h2>Closed-Loop Canaries, Strict Auth, and MITRE Telemetry</h2>
+  <div class="grid-2" style="margin-top: 4px;">
+    <div class="card accent-green">
+      <h3 class="green">Stateless &amp; Off-Origin Canary Architecture</h3>
+      <ul>
+        <li><strong>HMAC-SHA256 Stateless Canaries:</strong> AWS <code>AKIA</code> pairs, AI provider keys, K8s tokens, and ES256 JWTs verify across every edge isolate with <strong>zero KV writes</strong>.</li>
+        <li><strong>Bring-Your-Own Honey Keys (<code>HONEY_*</code>):</strong> Embed your own zero-permission CloudTrail/GitHub/AI keys for off-origin detection; raw values are scrubbed before logging.</li>
+        <li><strong>Offline Planted Tripwires (<code>mint-canary</code>):</strong> Mint non-rotating webhook, MCP, kubeconfig, S3, or env files for repos, wikis, and laptops.</li>
+        <li><strong>Strict Auth Realism:</strong> <code>AUTH_GATE_MODE=strict</code> and <code>AUTH_GATE_GRAPHQL</code> reject forged JWTs, <code>alg:none</code>, and junk Basic/Bearer headers uniformly across isolates.</li>
+      </ul>
+    </div>
+    <div class="card accent-blue">
+      <h3 class="blue">Operating Modes &amp; 7 SIEM Feeds</h3>
+      <ul>
+        <li><strong>Tarpit vs. Silent Canary Mode:</strong> Drip-throttle scanners (with <code>THROTTLE_AFTER_HITS=2</code> and <code>HEAD_MATCH_TTFB=true</code>) or run wire-speed <code>TARPIT_MODE=stealth</code> with zero timing tell.</li>
+        <li><strong>Stealth Control Plane:</strong> Unauthenticated probes to <code>/_tarpit/*</code> return a plain <code>404</code> matching normal missing routes.</li>
+        <li><strong>MITRE ATT&amp;CK &amp; Engage:</strong> Every event maps to Enterprise ATT&amp;CK techniques and Engage goals across <strong>ECS 8.11</strong>, <strong>OCSF v1.3</strong>, <strong>CEF</strong>, <strong>STIX 2.1</strong>, <strong>NDJSON</strong>, Canary Watchlists, and fail-closed WAF IOC feeds.</li>
+        <li><strong>Optional Durable Global State:</strong> Bind <code>TARPIT_DO</code> (SQLite Durable Object) for persistent global Workers dashboard/SIEM pulls, plus Slack, Discord, PagerDuty, and Splunk HEC push.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="footer">
+    <span>Real-route canary replay detection works in both Cloudflare Workers and Node/Express middleware</span>
+    <span>04 / 08</span>
+  </div>
+</section>
+
+<!-- SLIDE 5: COMPETITIVE MATRIX — COMMERCIAL -->
+<section class="slide">
+  <div class="eyebrow">04 · Competitive Comparison (Commercial Offerings)</div>
+  <h2>How TokenMire Compares to Commercial Deception Platforms</h2>
+  <div class="card" style="padding: 12px 16px; margin-top: 4px;">
+    <table>
+      <thead>
+        <tr>
+          <th style="width:20%">Platform</th>
+          <th style="width:14%">Model / Cost</th>
+          <th style="width:22%">Primary Focus</th>
+          <th style="width:22%">AI / Edge Lures (MCP, LLM, S3, K8s)</th>
+          <th style="width:22%">Best Fit vs. TokenMire</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>TokenMire v1.3</strong></td>
+          <td><span class="yes">MIT / $0</span></td>
+          <td>Edge/Web/API deception, AI agents, stateless canaries</td>
+          <td><span class="yes">Native: MCP, OpenAI, GraphQL, OIDC, S3 SigV4, K8s</span></td>
+          <td>Teams wanting free, zero-dep edge/API deception in 60s.</td>
+        </tr>
+        <tr>
+          <td><strong>Thinkst Canary</strong></td>
+          <td>Commercial SaaS + Hardware</td>
+          <td>Network birds (SMB, SSH, SCADA) + hosted Canarytokens</td>
+          <td><span class="part">Hosted tokens (AWS/K8s/URL); no MCP/LLM gateway</span></td>
+          <td>Gold standard for internal LAN/SMB birds; pair with TokenMire at the web edge.</td>
+        </tr>
+        <tr>
+          <td><strong>Tracebit</strong></td>
+          <td>Commercial Cloud SaaS</td>
+          <td>Cloud canary credentials (AWS/GCP/Azure) &amp; AI traps</td>
+          <td><span class="part">Managed cloud creds + AI traps; closed SaaS</span></td>
+          <td>Managed multi-cloud IAM provisioning; TokenMire gives self-hosted edge parity + BYO keys.</td>
+        </tr>
+        <tr>
+          <td><strong>Zscaler / Proofpoint (Illusive)</strong></td>
+          <td>Enterprise ITDR Suite</td>
+          <td>Endpoint/AD credential breadcrumbs &amp; Zero Trust isolation</td>
+          <td><span class="no">AD/endpoint lateral movement focus</span></td>
+          <td>Large enterprise AD/endpoint ITDR; different layer than public web/API edge.</td>
+        </tr>
+        <tr>
+          <td><strong>Acalvio / CounterCraft</strong></td>
+          <td>Enterprise Deception Fabric</td>
+          <td>Full digital-twin networks, OT/ICS, campaign intel</td>
+          <td><span class="part">Custom enterprise campaigns (high setup/cost)</span></td>
+          <td>Dedicated threat-intel teams with large budgets; overkill for lean teams.</td>
+        </tr>
+        <tr>
+          <td><strong>Cloudflare AI Labyrinth</strong></td>
+          <td>Cloudflare Managed Feature</td>
+          <td>HTML link mazes for unauthorized AI training scrapers</td>
+          <td><span class="no">HTML crawler maze only (no API/MCP/canaries)</span></td>
+          <td>Stops training-data scrapers; TokenMire traps offensive hacking agents &amp; emits SIEM alerts.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="footer">
+    <span>TokenMire is complementary to internal network canaries and endpoint ITDR platforms</span>
+    <span>05 / 08</span>
+  </div>
+</section>
+
+<!-- SLIDE 6: COMPETITIVE MATRIX — OPEN SOURCE -->
+<section class="slide">
+  <div class="eyebrow">05 · Competitive Comparison (Open-Source Tools)</div>
+  <h2>How TokenMire Compares to Open-Source Honeypots</h2>
+  <div class="card" style="padding: 12px 16px; margin-top: 4px;">
+    <table>
+      <thead>
+        <tr>
+          <th style="width:20%">Project</th>
+          <th style="width:16%">Runtime / Stack</th>
+          <th style="width:20%">Polymorphic &amp; Stateless</th>
+          <th style="width:22%">AI / Cloud API Depth</th>
+          <th style="width:22%">Key Trade-Off vs. TokenMire</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>TokenMire v1.3</strong></td>
+          <td><span class="yes">Node 22 / Workers / Docker (0 deps)</span></td>
+          <td><span class="yes">Seed + 24h rotation, HMAC stateless</span></td>
+          <td><span class="yes">MCP, LLM, GraphQL, OIDC, S3 SigV4, K8s</span></td>
+          <td>HTTP/API focused (does not emulate SSH/SMB/Telnet).</td>
+        </tr>
+        <tr>
+          <td><strong>OpenCanary / Canarytokens</strong></td>
+          <td>Python / Docker / Redis</td>
+          <td><span class="no">Static service configs</span></td>
+          <td><span class="part">Hosted/self-hosted tokens; no MCP/LLM/S3</span></td>
+          <td>Great for LAN/SSH/SMB alerts; heavier stack for web edge.</td>
+        </tr>
+        <tr>
+          <td><strong>Galah / Beelzebub</strong></td>
+          <td>Go + External LLM API</td>
+          <td><span class="part">Dynamic per LLM call</span></td>
+          <td><span class="part">LLM-generated HTTP/SSH responses</span></td>
+          <td>Every hit costs LLM tokens &amp; latency; TokenMire is $0 deterministic by default.</td>
+        </tr>
+        <tr>
+          <td><strong>T-Pot / Cowrie / Dionaea</strong></td>
+          <td>20+ Docker containers + ELK</td>
+          <td><span class="no">Static daemon signatures</span></td>
+          <td><span class="no">SSH/Telnet/malware capture focus</span></td>
+          <td>Needs dedicated 16 GB+ VM; built for perimeter malware research, not app edge.</td>
+        </tr>
+        <tr>
+          <td><strong>SNARE + TANNER</strong></td>
+          <td>Python + Redis</td>
+          <td><span class="no">Cloned static web apps</span></td>
+          <td><span class="no">SQLi/LFI/XSS emulation</span></td>
+          <td>Good for classic web exploit logging; lacks AI agent/cloud lures &amp; Workers support.</td>
+        </tr>
+        <tr>
+          <td><strong>Nepenthes / ai-tarpit</strong></td>
+          <td>Go / Python / Rust</td>
+          <td><span class="part">Markov/synthetic HTML</span></td>
+          <td><span class="no">HTML scraper mazes only</span></td>
+          <td>Built to stall web scrapers; not designed for credential replay or SOC SIEM feeds.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="footer">
+    <span>Different tools solve different layers: TokenMire owns zero-dep HTTP, API, and AI-agent edge deception</span>
+    <span>06 / 08</span>
+  </div>
+</section>
+
+<!-- SLIDE 7: PRODUCTION READINESS & VERIFICATION -->
+<section class="slide">
+  <div class="eyebrow">06 · Production Proof &amp; Honest Boundaries</div>
+  <h2>Verified With Real Clients, Real workerd, and 7 Red-Team Rounds</h2>
+  <div class="grid-4" style="margin-bottom: 18px;">
+    <div class="card accent-green"><div class="kpi-lbl">Unit &amp; E2E Tests</div><div class="kpi-val green">512</div><div class="kpi-sub">98.1% line, 98.0% func cov</div></div>
+    <div class="card accent-blue"><div class="kpi-lbl">Real workerd CI</div><div class="kpi-val blue">11 / 11</div><div class="kpi-sub">SQLite DO + KV on Ubuntu</div></div>
+    <div class="card accent-amber"><div class="kpi-lbl">Red-Team Rounds</div><div class="kpi-val amber">7</div><div class="kpi-sub">0 crashes, 0 auth bypasses</div></div>
+    <div class="card accent-green"><div class="kpi-lbl">Real Client Interop</div><div class="kpi-val green">100%</div><div class="kpi-sub">kubectl 1.36 + curl SigV4</div></div>
+  </div>
+  <div class="grid-2">
+    <div class="card">
+      <h3 class="green">What Is Verified Automatically in CI</h3>
+      <ul>
+        <li><strong>Real Cloudflare <code>workerd</code>:</strong> Boots <code>wrangler dev --local</code> with real SQLite <code>TokenMireStateDO</code> and <code>TARPIT_KV</code> on every push.</li>
+        <li><strong>Real Protocol Binaries:</strong> Runs real <code>curl --aws-sigv4</code> (MD5 ETag, HTTP Range) and real <code>kubectl</code> 1.36 (v2 Aggregated Discovery, secrets).</li>
+        <li><strong>End-to-End SIEM Collectors:</strong> Live local receivers validate Splunk HEC, ECS 8.11, OCSF v1.3, CEF, Slack, Discord, PagerDuty, and STIX 2.1 referential integrity.</li>
+        <li><strong>Strict TypeScript &amp; CLI Smoke:</strong> Zero <code>tsc --noEmit</code> errors and verified <code>0600</code> `.env` init + `doctor`.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 class="amber">Honest Boundaries (No Hype)</h3>
+      <ul>
+        <li><strong>HTTP &amp; API Layer Only:</strong> TokenMire does not emulate raw TCP protocols like SSH, SMB, RDP, or databases.</li>
+        <li><strong>Off-Origin Keys Need BYO Creds:</strong> Synthetic keys tested directly against real AWS/Anthropic require your own <code>HONEY_*</code> keys monitored in CloudTrail/provider logs.</li>
+        <li><strong>Defense in Depth:</strong> Strictly passive and provided AS-IS under MIT. It adds early warning and slows bots; it never replaces patching, MFA, or IAM least privilege.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="footer">
+    <span>Full test harness: 19 test suites, 14,000+ lines of test code, 0 runtime dependencies</span>
+    <span>07 / 08</span>
+  </div>
+</section>
+
+<!-- SLIDE 8: DEPLOY IN 60 SECONDS -->
+<section class="slide">
+  <div class="eyebrow">07 · Get Started in 60 Seconds</div>
+  <h2>Try Locally, Verify Everything, Deploy Free at the Edge</h2>
+  <div class="grid-2" style="margin-top: 8px;">
+    <div class="card accent-green">
+      <h3 class="green">Local Verification &amp; Quickstart</h3>
+      <pre>git clone https://github.com/jmckinley/tokenmire
+cd tokenmire
+
+# 1. Verify all 512 tests + coverage + CLI smoke
+npm run verify
+
+# 2. Verify inside real Cloudflare workerd + SQLite DO
+npm run verify:workerd
+
+# 3. Interactive setup wizard, preflight check &amp; start
+npm run init &amp;&amp; npm run doctor &amp;&amp; npm run dev</pre>
+    </div>
+    <div class="card accent-blue">
+      <h3 class="blue">Resources &amp; Documentation</h3>
+      <ul>
+        <li><strong>GitHub Repo:</strong> <code>github.com/jmckinley/tokenmire</code></li>
+        <li><strong>Live Cloudflare Edge Demo:</strong> <code>tokenmire.john-40d.workers.dev</code></li>
+        <li><strong>Landing Page:</strong> <code>jmckinley.github.io/tokenmire</code></li>
+        <li><strong>Installation Guide:</strong> <code>docs/INSTALLATION.md</code> (Node, Workers, Express, Docker/Nginx)</li>
+        <li><strong>User &amp; Operator Guide:</strong> <code>docs/USER_GUIDE.md</code> (Modes, BYO keys, <code>mint-canary</code>, SIEM)</li>
+        <li><strong>Live Demo Video (1080p):</strong> <code>releases/tag/v1.3.0</code> (5 live attack scenarios)</li>
+      </ul>
+    </div>
+  </div>
+  <div class="footer">
+    <span>TokenMire v1.3.0 · MIT License · Strictly Passive · Provided AS-IS With No Warranty</span>
+    <span>08 / 08</span>
+  </div>
+</section>
+
+</body>
+</html>
