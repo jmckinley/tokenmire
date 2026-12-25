@@ -221,136 +221,142 @@
   </div>
 </section>
 
-<!-- SLIDE 5: COMPETITIVE MATRIX — COMMERCIAL -->
+<!-- SLIDE 5: COMPETITIVE MATRIX — COMMERCIAL (THOUGHT LEADERSHIP) -->
 <section class="slide">
-  <div class="eyebrow">04 · Competitive Comparison (Commercial Offerings)</div>
-  <h2>How TokenMire Compares to Commercial Deception Platforms</h2>
-  <div class="card" style="padding: 12px 16px; margin-top: 4px;">
+  <div class="eyebrow">04 · Category Shift: Three Generations of Cyber Deception</div>
+  <h2>Legacy Deception Was Built for Human Lateral Movement. AI Agents Changed the Battlefield.</h2>
+  <p class="lead" style="margin-bottom: 14px; font-size: 15.8px;">
+    Commercial deception tools still assume an attacker lands on a corporate laptop and scans SMB or Active Directory. Autonomous AI agents attack the public API, MCP, and cloud edge at machine speed before ever touching an internal network.
+  </p>
+  <div class="card" style="padding: 10px 15px;">
     <table>
       <thead>
         <tr>
-          <th style="width:20%">Platform</th>
-          <th style="width:14%">Model / Cost</th>
-          <th style="width:22%">Primary Focus</th>
-          <th style="width:22%">AI / Edge Lures (MCP, LLM, S3, K8s)</th>
-          <th style="width:22%">Best Fit vs. TokenMire</th>
+          <th style="width:19%">Era / Offering</th>
+          <th style="width:17%">Core Assumption</th>
+          <th style="width:22%">AI-Era Blind Spot</th>
+          <th style="width:22%">Edge &amp; Cost Architecture</th>
+          <th style="width:20%">Verdict</th>
         </tr>
       </thead>
       <tbody>
-        <tr>
-          <td><strong>TokenMire v1.3</strong></td>
-          <td><span class="yes">MIT / $0</span></td>
-          <td>Edge/Web/API deception, AI agents, stateless canaries</td>
-          <td><span class="yes">Native: MCP, OpenAI, GraphQL, OIDC, S3 SigV4, K8s</span></td>
-          <td>Teams wanting free, zero-dep edge/API deception in 60s.</td>
+        <tr style="background: rgba(16,185,129,0.08);">
+          <td><strong class="green">Gen 3: TokenMire v1.3</strong></td>
+          <td><span class="yes">Autonomous AI &amp; API Edge</span></td>
+          <td><span class="yes">Native MCP, LLMJacking, GraphQL, OIDC, S3 SigV4, K8s</span></td>
+          <td><span class="yes">Stateless HMAC edge, 0 deps, MIT / $0 forever</span></td>
+          <td><span class="yes">Defines AI-agent edge deception</span></td>
         </tr>
         <tr>
-          <td><strong>Thinkst Canary</strong></td>
-          <td>Commercial SaaS + Hardware</td>
-          <td>Network birds (SMB, SSH, SCADA) + hosted Canarytokens</td>
-          <td><span class="part">Hosted tokens (AWS/K8s/URL); no MCP/LLM gateway</span></td>
-          <td>Gold standard for internal LAN/SMB birds; pair with TokenMire at the web edge.</td>
+          <td><strong>Gen 1: Thinkst Canary</strong></td>
+          <td>Human LAN / SMB / SSH intrusion</td>
+          <td><span class="no">No MCP, LLM gateway, GraphQL, or polymorphic API edge</span></td>
+          <td>Commercial SaaS + hardware appliances</td>
+          <td>Built for internal LAN; blind at the AI API edge</td>
         </tr>
         <tr>
-          <td><strong>Tracebit</strong></td>
-          <td>Commercial Cloud SaaS</td>
-          <td>Cloud canary credentials (AWS/GCP/Azure) &amp; AI traps</td>
-          <td><span class="part">Managed cloud creds + AI traps; closed SaaS</span></td>
-          <td>Managed multi-cloud IAM provisioning; TokenMire gives self-hosted edge parity + BYO keys.</td>
+          <td><strong>Gen 1: Zscaler / Proofpoint</strong></td>
+          <td>Post-breach AD &amp; endpoint ITDR</td>
+          <td><span class="no">Requires endpoint agents; ignores public API recon</span></td>
+          <td>Heavy enterprise contracts &amp; long rollouts</td>
+          <td>Solves endpoint lateral movement, not edge AI recon</td>
         </tr>
         <tr>
-          <td><strong>Zscaler / Proofpoint (Illusive)</strong></td>
-          <td>Enterprise ITDR Suite</td>
-          <td>Endpoint/AD credential breadcrumbs &amp; Zero Trust isolation</td>
-          <td><span class="no">AD/endpoint lateral movement focus</span></td>
-          <td>Large enterprise AD/endpoint ITDR; different layer than public web/API edge.</td>
+          <td><strong>Gen 1: Acalvio / CounterCraft</strong></td>
+          <td>Bespoke enterprise campaign twins</td>
+          <td><span class="part">Custom manual decoys; slow to adapt to new AI protocols</span></td>
+          <td>High-touch enterprise licensing &amp; ops overhead</td>
+          <td>Too slow and costly for fast-moving engineering teams</td>
         </tr>
         <tr>
-          <td><strong>Acalvio / CounterCraft</strong></td>
-          <td>Enterprise Deception Fabric</td>
-          <td>Full digital-twin networks, OT/ICS, campaign intel</td>
-          <td><span class="part">Custom enterprise campaigns (high setup/cost)</span></td>
-          <td>Dedicated threat-intel teams with large budgets; overkill for lean teams.</td>
+          <td><strong>Gen 2: Tracebit</strong></td>
+          <td>Managed cloud IAM canary keys</td>
+          <td><span class="part">Closed SaaS; lacks self-hosted edge tarpit &amp; full protocol lures</span></td>
+          <td>Commercial cloud SaaS subscription</td>
+          <td>Narrower cloud-key slice; closed platform lock-in</td>
         </tr>
         <tr>
-          <td><strong>Cloudflare AI Labyrinth</strong></td>
-          <td>Cloudflare Managed Feature</td>
-          <td>HTML link mazes for unauthorized AI training scrapers</td>
-          <td><span class="no">HTML crawler maze only (no API/MCP/canaries)</span></td>
-          <td>Stops training-data scrapers; TokenMire traps offensive hacking agents &amp; emits SIEM alerts.</td>
+          <td><strong>Gen 2: Cloudflare AI Labyrinth</strong></td>
+          <td>Unauthorized HTML web scrapers</td>
+          <td><span class="no">HTML link maze only; no APIs, credentials, or SIEM alerts</span></td>
+          <td>Managed feature (opaque, non-portable)</td>
+          <td>Slows content scrapers, not offensive hacking agents</td>
         </tr>
       </tbody>
     </table>
   </div>
   <div class="footer">
-    <span>TokenMire is complementary to internal network canaries and endpoint ITDR platforms</span>
+    <span>Thesis: Deception must move from post-breach LAN appliances to programmable, zero-cost edge APIs</span>
     <span>05 / 08</span>
   </div>
 </section>
 
-<!-- SLIDE 6: COMPETITIVE MATRIX — OPEN SOURCE -->
+<!-- SLIDE 6: COMPETITIVE MATRIX — OPEN SOURCE (THOUGHT LEADERSHIP) -->
 <section class="slide">
-  <div class="eyebrow">05 · Competitive Comparison (Open-Source Tools)</div>
-  <h2>How TokenMire Compares to Open-Source Honeypots</h2>
-  <div class="card" style="padding: 12px 16px; margin-top: 4px;">
+  <div class="eyebrow">05 · Why Legacy Open-Source Honeypots Fail Against AI Agents</div>
+  <h2>The Open-Source Deception Trilemma, Solved</h2>
+  <p class="lead" style="margin-bottom: 14px; font-size: 15.8px;">
+    Until now, open-source defenders had to choose between bloated 2015 VM stacks, LLM-backed honeypots that let attackers burn the defender's own API bill, or HTML-only scraper mazes with zero SOC telemetry.
+  </p>
+  <div class="card" style="padding: 10px 15px;">
     <table>
       <thead>
         <tr>
-          <th style="width:20%">Project</th>
-          <th style="width:16%">Runtime / Stack</th>
-          <th style="width:20%">Polymorphic &amp; Stateless</th>
-          <th style="width:22%">AI / Cloud API Depth</th>
-          <th style="width:22%">Key Trade-Off vs. TokenMire</th>
+          <th style="width:19%">Project</th>
+          <th style="width:20%">Architectural Flaw in 2026</th>
+          <th style="width:21%">Economic Model Under Attack</th>
+          <th style="width:20%">Protocol &amp; Canary Depth</th>
+          <th style="width:20%">Deployment Footprint</th>
         </tr>
       </thead>
       <tbody>
-        <tr>
-          <td><strong>TokenMire v1.3</strong></td>
-          <td><span class="yes">Node 22 / Workers / Docker (0 deps)</span></td>
-          <td><span class="yes">Seed + 24h rotation, HMAC stateless</span></td>
-          <td><span class="yes">MCP, LLM, GraphQL, OIDC, S3 SigV4, K8s</span></td>
-          <td>HTTP/API focused (does not emulate SSH/SMB/Telnet).</td>
-        </tr>
-        <tr>
-          <td><strong>OpenCanary / Canarytokens</strong></td>
-          <td>Python / Docker / Redis</td>
-          <td><span class="no">Static service configs</span></td>
-          <td><span class="part">Hosted/self-hosted tokens; no MCP/LLM/S3</span></td>
-          <td>Great for LAN/SSH/SMB alerts; heavier stack for web edge.</td>
+        <tr style="background: rgba(16,185,129,0.08);">
+          <td><strong class="green">TokenMire v1.3</strong></td>
+          <td><span class="yes">Built for 2026 AI agents from day one</span></td>
+          <td><span class="yes">Attacker pays the LLM bill; defender pays $0</span></td>
+          <td><span class="yes">MCP, LLM, S3 SigV4, K8s, GraphQL, HMAC + BYO keys</span></td>
+          <td><span class="yes">0 deps · Workers, Node 22, Express, Docker</span></td>
         </tr>
         <tr>
           <td><strong>Galah / Beelzebub</strong></td>
-          <td>Go + External LLM API</td>
-          <td><span class="part">Dynamic per LLM call</span></td>
-          <td><span class="part">LLM-generated HTTP/SSH responses</span></td>
-          <td>Every hit costs LLM tokens &amp; latency; TokenMire is $0 deterministic by default.</td>
+          <td><span class="red">Economically inverted</span> (calls LLM per hit)</td>
+          <td><span class="no">Every bot probe drains defender's API budget</span></td>
+          <td><span class="part">Unpredictable LLM text; no cryptographic canaries</span></td>
+          <td>Go binary + mandatory external LLM API</td>
         </tr>
         <tr>
           <td><strong>T-Pot / Cowrie / Dionaea</strong></td>
-          <td>20+ Docker containers + ELK</td>
-          <td><span class="no">Static daemon signatures</span></td>
-          <td><span class="no">SSH/Telnet/malware capture focus</span></td>
-          <td>Needs dedicated 16 GB+ VM; built for perimeter malware research, not app edge.</td>
+          <td><span class="no">Static 2015 daemon signatures</span></td>
+          <td>High compute &amp; ops overhead to maintain</td>
+          <td><span class="no">SSH/Telnet/SMB malware; zero AI or cloud APIs</span></td>
+          <td>20+ Docker containers + ELK (16 GB+ VM)</td>
+        </tr>
+        <tr>
+          <td><strong>OpenCanary / Canarytokens</strong></td>
+          <td><span class="no">Static configs, no dynamic agent traps</span></td>
+          <td>Low cost, but static routes get fingerprinted</td>
+          <td><span class="part">Basic tokens; no MCP, LLM, or SigV4 S3</span></td>
+          <td>Python + Docker + Redis</td>
         </tr>
         <tr>
           <td><strong>SNARE + TANNER</strong></td>
-          <td>Python + Redis</td>
-          <td><span class="no">Cloned static web apps</span></td>
-          <td><span class="no">SQLi/LFI/XSS emulation</span></td>
-          <td>Good for classic web exploit logging; lacks AI agent/cloud lures &amp; Workers support.</td>
+          <td><span class="no">Cloned static web apps only</span></td>
+          <td>Manual upkeep as target apps evolve</td>
+          <td><span class="no">Legacy SQLi/LFI/XSS; no AI or cloud lures</span></td>
+          <td>Python + Redis (no serverless edge)</td>
         </tr>
         <tr>
           <td><strong>Nepenthes / ai-tarpit</strong></td>
-          <td>Go / Python / Rust</td>
-          <td><span class="part">Markov/synthetic HTML</span></td>
-          <td><span class="no">HTML scraper mazes only</span></td>
-          <td>Built to stall web scrapers; not designed for credential replay or SOC SIEM feeds.</td>
+          <td><span class="no">Crawler trap only, zero SOC signal</span></td>
+          <td>Cheap to run, but misses credential theft</td>
+          <td><span class="no">Markov HTML pages; no canaries or MITRE SIEM</span></td>
+          <td>Go / Python / Rust standalone</td>
         </tr>
       </tbody>
     </table>
   </div>
   <div class="footer">
-    <span>Different tools solve different layers: TokenMire owns zero-dep HTTP, API, and AI-agent edge deception</span>
+    <span>Core Principle: Make the attacker pay the token cost, never the defender</span>
     <span>06 / 08</span>
   </div>
 </section>

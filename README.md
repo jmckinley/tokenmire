@@ -114,7 +114,7 @@ node scripts/soak-report.ts https://your-host.example # One-shot summary of a li
 ## Contributing, Decks & Videos
 * **Want to contribute?** See [CONTRIBUTING.md](./CONTRIBUTING.md) for the codebase map and enhancement ideas (Vercel/Fastly adapters, Durable Object centralized dashboard, CrowdSec feeds).
 * **Product Overview & Competitive Comparison Deck (8 Slides, PDF):** [TokenMire-Overview-Deck.pdf](https://github.com/jmckinley/tokenmire/releases/download/v1.3.0/TokenMire-Overview-Deck.pdf) ([local copy](./docs/TokenMire-Overview-Deck.pdf))
-* **Product Overview + Live Demo Video (v1.3.0, 5m21s, 1080p):** [TokenMire-Overview-and-Demo.mp4](https://github.com/jmckinley/tokenmire/releases/download/v1.3.0/TokenMire-Overview-and-Demo.mp4)
+* **Product Overview + 5 Live Attacks Video (v1.3.0, 7m12s, 1080p):** [TokenMire-Overview-and-Demo.mp4](https://github.com/jmckinley/tokenmire/releases/download/v1.3.0/TokenMire-Overview-and-Demo.mp4)
 * **Live Attack Walkthrough Video (v1.3.0, 5 Scenarios, 1080p):** [TokenMire-Live-Demo.mp4](https://github.com/jmckinley/tokenmire/releases/download/v1.3.0/TokenMire-Live-Demo.mp4)
 * **Red-Team Summary PDF (v1.2.0, 7 Rounds):** [TokenMire-RedTeam-Deck.pdf](https://github.com/jmckinley/tokenmire/releases/download/v1.2.0/TokenMire-RedTeam-Deck.pdf)
 * **Live Attack Case Study PDF:** [TokenMire-Live-Attack-Deck.pdf](https://github.com/jmckinley/tokenmire/releases/download/v1.2.0/TokenMire-Live-Attack-Deck.pdf)
