@@ -82,3 +82,15 @@ ADMIN_PATH_PREFIX = "/_tarpit"
 # Per-isolate, per-IP (IPv6: per /64) rate limit on canary writes to KV. It helps protect KV write volume
 # from one noisy client; it is NOT a global or daily quota (free tier: 1,000 writes/day). Set under [vars] above:
 #   MAX_KV_WRITES_PER_IP_PER_MIN = "20"   # 0..1000; 0 = never write to KV (reads still work)
+
+# Optional centralized state (v1.3): one Durable Object aggregates every isolate's honey-scrubbed events so the
+# authenticated <ADMIN_PATH_PREFIX>/api/stats dashboard and /siem/{ndjson,cef,ecs,ocsf,stix,ioc} pull feeds show
+# GLOBAL sessions and totals. Fail-open: if the DO is unavailable, feeds fall back to isolate-local state and
+# decoys are unaffected. Only authenticated admin requests ever read from it. Uncomment both blocks to enable:
+# [[durable_objects.bindings]]
+# name = "TARPIT_DO"
+# class_name = "TokenMireStateDO"
+#
+# [[migrations]]
+# tag = "v1"
+# new_sqlite_classes = ["TokenMireStateDO"]   # SQLite backend: required on Workers Free and for new namespaces

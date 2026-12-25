@@ -394,7 +394,7 @@ describe('Stealth Live Dashboard & SIEM Feeds (Pull + Push)', () => {
     // Verify Push SIEM forwarded both events as CEF with Splunk HEC Authorization header
     assert.equal(pushedSiem.length, 2);
     assert.equal(pushedSiem[0]!.auth, 'Splunk hec-999');
-    assert.ok(pushedSiem[0]!.body.startsWith('CEF:0|TokenMire|TarpitEngine|1.2.0|'));
+    assert.ok(pushedSiem[0]!.body.startsWith('CEF:0|TokenMire|TarpitEngine|1.3.0|'));
 
     const authHeaders = { Authorization: 'Bearer super-secret-soc-token' };
 

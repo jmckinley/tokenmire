@@ -209,10 +209,10 @@ function sampleEvent(overrides: Partial<TarpitEvent> = {}): TarpitEvent {
 }
 
 describe('v1.2 Phase 5: MITRE enrichment in events and SIEM formats', () => {
-  it('PRODUCT_VERSION is 1.2.0 in CEF and OCSF', () => {
-    assert.equal(PRODUCT_VERSION, '1.2.0');
-    assert.ok(formatCefEvent(sampleEvent()).startsWith('CEF:0|TokenMire|TarpitEngine|1.2.0|'));
-    assert.equal((formatOcsfEvent(sampleEvent()) as Json).metadata.product.version, '1.2.0');
+  it('PRODUCT_VERSION is 1.3.0 in CEF and OCSF', () => {
+    assert.equal(PRODUCT_VERSION, '1.3.0');
+    assert.ok(formatCefEvent(sampleEvent()).startsWith('CEF:0|TokenMire|TarpitEngine|1.3.0|'));
+    assert.equal((formatOcsfEvent(sampleEvent()) as Json).metadata.product.version, '1.3.0');
   });
 
   it('the engine attaches mitreAttack / mitreEngage to every event kind (decoy, infra lure, real-route replay)', async () => {

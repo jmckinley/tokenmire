@@ -156,7 +156,7 @@ describe('Code Audit Security, Performance, Logic & Data Standards Regressions',
     // CEF strips standalone \r and NUL bytes
     const cef = formatCefEvent(baseEvent);
     assert.ok(!cef.includes('\r') && !cef.includes('\n') && !cef.includes('\x00'));
-    assert.ok(cef.startsWith('CEF:0|TokenMire|TarpitEngine|1.2.0|'));
+    assert.ok(cef.startsWith('CEF:0|TokenMire|TarpitEngine|1.3.0|'));
 
     // STIX 2.1 static identity/attack-pattern keep immutable created timestamp across calls
     const b1 = formatStixBundle([baseEvent.session], '2026-12-22T12:00:00.000Z') as { objects: Array<{ type: string; created: string }> };

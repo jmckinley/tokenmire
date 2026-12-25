@@ -8,8 +8,23 @@ import {
   formatOcsfNdjson,
   formatStixBundle,
 } from './siem.ts';
-import type { TelemetryStore } from './siem.ts';
-import type { AttackerSessionSummary, CanaryArtifact, TarpitConfig } from './types.ts';
+import type { AlertSeverity, AttackerSessionSummary, CanaryArtifact, TarpitConfig, TarpitEvent } from './types.ts';
+
+/**
+ * Read-only telemetry the admin/SIEM handlers render from. TelemetryStore (this isolate) satisfies it
+ * structurally; state-sync.ts builds one over a global TARPIT_DO snapshot.
+ */
+export interface TelemetryView {
+  getTotals(): {
+    totalHits: number;
+    totalTokensBurned: number;
+    totalTimeTrappedMs: number;
+    totalCritical: number;
+    bufferedEvents: number;
+  };
+  getEvents(sinceIso?: string, limit?: number): TarpitEvent[];
+  getMaxSeverityMap(): ReadonlyMap<string, AlertSeverity>;
+}
 
 /**
  * Constant-time token equality (fixed-length padded comparison so length doesn't short-circuit).
@@ -204,6 +219,35 @@ function renderDashboardHtml(prefix: string, tokenQuery: string, nonce: string):
 </html>`;
 }
 
+/** Admin sub-path (prefix stripped, trailing slashes collapsed), or null when outside the admin prefix. */
+function adminSubpath(url: URL, prefix: string): string | null {
+  if (!url.pathname.startsWith(`${prefix}/`) && url.pathname !== prefix) return null;
+  const rawSub = url.pathname.slice(prefix.length) || '/';
+  return rawSub.length > 1 ? rawSub.replace(/\/+$/, '') : rawSub;
+}
+
+/** Feeds rendered from aggregated sessions/events, so they can be served from global (TARPIT_DO) state. */
+const GLOBAL_STATE_SUBPATHS: ReadonlySet<string> = new Set([
+  '/api/stats',
+  '/siem/ndjson',
+  '/siem/cef',
+  '/siem/ecs',
+  '/siem/ocsf',
+  '/siem/stix',
+  '/siem/ioc',
+]);
+
+/**
+ * True only for an AUTHENTICATED GET to a feed that can be served from global state. Callers must check this
+ * before touching TARPIT_DO, so unauthenticated probes never cause (or time) a Durable Object round trip.
+ */
+export function isAuthorizedGlobalStateRequest(request: Request, url: URL, config: TarpitConfig): boolean {
+  if (request.method.toUpperCase() !== 'GET' || !config.dashboardToken) return false;
+  const sub = adminSubpath(url, normalizeAdminPrefix(config.adminPathPrefix));
+  if (sub === null || !GLOBAL_STATE_SUBPATHS.has(sub)) return false;
+  return isAuthorized(request, url, config.dashboardToken);
+}
+
 /**
  * Handles stealth-authenticated live Dashboard and SIEM pull feed endpoints.
  * Returns null (404 stealth) if disabled, unauthenticated, or path doesn't match,
@@ -213,7 +257,7 @@ export function handleAdminAndSiemRequest(
   request: Request,
   url: URL,
   config: TarpitConfig,
-  telemetry: TelemetryStore,
+  telemetry: TelemetryView,
   sessionsOrGetter: readonly AttackerSessionSummary[] | (() => readonly AttackerSessionSummary[]),
   canariesOrGetter: readonly CanaryArtifact[] | (() => readonly CanaryArtifact[]) = [],
   epoch = 0,
@@ -221,7 +265,8 @@ export function handleAdminAndSiemRequest(
   nowMs = Date.now(),
 ): Response | null {
   const prefix = normalizeAdminPrefix(config.adminPathPrefix);
-  if (!url.pathname.startsWith(`${prefix}/`) && url.pathname !== prefix) {
+  const sub = adminSubpath(url, prefix);
+  if (sub === null) {
     return null;
   }
 
@@ -230,8 +275,6 @@ export function handleAdminAndSiemRequest(
     return null;
   }
 
-  const rawSub = url.pathname.slice(prefix.length) || '/';
-  const sub = rawSub.length > 1 ? rawSub.replace(/\/+$/, '') : rawSub;
   const since = url.searchParams.get('since') ?? undefined;
   const limit = Number.parseInt(url.searchParams.get('limit') ?? '200', 10) || 200;
 

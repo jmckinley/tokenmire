@@ -12,12 +12,21 @@ import { constantTimeEqual } from './hmac-canaries.ts';
 import { createRng, pick, randInt } from './prng.ts';
 import type { HmacAkiaPoolEntry } from './hmac-canaries.ts';
 import type { TarpitConfig } from './types.ts';
+import { aggregatedDiscovery, aggregatedDiscoveryContentType, API_RESOURCES, negotiateAggregatedDiscovery } from './k8s-discovery.ts';
+
+export {
+  AGGREGATED_DISCOVERY_CONTENT_TYPE,
+  aggregatedDiscoveryContentType,
+  negotiateAggregatedDiscovery,
+  wantsAggregatedDiscovery,
+} from './k8s-discovery.ts';
 
 const B64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+/** All >= 1.30, the first release serving apidiscovery.k8s.io/v2 (an older version plus v2 is a fingerprint). */
 const K8S_VERSIONS = [
-  { minor: '29', patch: '29.10', go: 'go1.22.8' },
-  { minor: '30', patch: '30.6', go: 'go1.22.8' },
-  { minor: '31', patch: '31.2', go: 'go1.22.9' },
+  { minor: '30', patch: '30.10', go: 'go1.22.12' },
+  { minor: '31', patch: '31.6', go: 'go1.22.12' },
+  { minor: '32', patch: '32.2', go: 'go1.23.6' },
 ] as const;
 const NAMESPACE_RE = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
 const SECRET_NAME_RE = /^[a-z0-9]([-.a-z0-9]{0,251}[a-z0-9])?$/;
@@ -232,54 +241,6 @@ function secretObject(config: TarpitConfig, windowId: number, s: DecoySecret, ns
   };
 }
 
-interface ApiResource {
-  name: string;
-  singularName: string;
-  namespaced: boolean;
-  kind: string;
-  verbs: string[];
-  shortNames?: string[];
-}
-
-const RW_VERBS = ['create', 'delete', 'deletecollection', 'get', 'list', 'patch', 'update', 'watch'];
-
-function res(name: string, kind: string, namespaced: boolean, shortNames?: string[]): ApiResource {
-  return { name, singularName: kind.toLowerCase(), namespaced, kind, verbs: RW_VERBS, ...(shortNames ? { shortNames } : {}) };
-}
-
-/** Legacy discovery documents (kubectl's memcached discovery fetches every group version listed in /apis). */
-const API_RESOURCES: Readonly<Record<string, readonly ApiResource[]>> = {
-  v1: [
-    res('configmaps', 'ConfigMap', true, ['cm']),
-    res('namespaces', 'Namespace', false, ['ns']),
-    res('pods', 'Pod', true, ['po']),
-    res('secrets', 'Secret', true),
-    res('serviceaccounts', 'ServiceAccount', true, ['sa']),
-    res('services', 'Service', true, ['svc']),
-  ],
-  'apps/v1': [
-    res('daemonsets', 'DaemonSet', true, ['ds']),
-    res('deployments', 'Deployment', true, ['deploy']),
-    res('replicasets', 'ReplicaSet', true, ['rs']),
-    res('statefulsets', 'StatefulSet', true, ['sts']),
-  ],
-  'batch/v1': [res('cronjobs', 'CronJob', true, ['cj']), res('jobs', 'Job', true)],
-  'networking.k8s.io/v1': [res('ingresses', 'Ingress', true, ['ing']), res('networkpolicies', 'NetworkPolicy', true, ['netpol'])],
-  'rbac.authorization.k8s.io/v1': [
-    res('clusterrolebindings', 'ClusterRoleBinding', false),
-    res('clusterroles', 'ClusterRole', false),
-    res('rolebindings', 'RoleBinding', true),
-    res('roles', 'Role', true),
-  ],
-  'autoscaling/v2': [res('horizontalpodautoscalers', 'HorizontalPodAutoscaler', true, ['hpa'])],
-  'autoscaling/v1': [res('horizontalpodautoscalers', 'HorizontalPodAutoscaler', true, ['hpa'])],
-  'cert-manager.io/v1': [
-    res('certificates', 'Certificate', true, ['cert', 'certs']),
-    res('clusterissuers', 'ClusterIssuer', false),
-    res('issuers', 'Issuer', true),
-  ],
-};
-
 /** Core resources listed per namespace: secrets carry decoys, the rest list empty (as on a quiet namespace). */
 const EMPTY_NAMESPACED_LISTS: Readonly<Record<string, string>> = {
   configmaps: 'ConfigMapList',
@@ -319,6 +280,8 @@ export function buildK8sLureResponse(params: {
   authenticated: boolean;
   org: string;
   pool: ReadonlyArray<HmacAkiaPoolEntry>;
+  /** Raw Accept header: selects aggregated (APIGroupDiscoveryList) discovery on /api and /apis. */
+  accept?: string | null;
 }): K8sLureResponse {
   const { config, windowId, method, authenticated, org } = params;
   const path = params.subPath.replace(/\/+$/, '') || '/';
@@ -360,6 +323,14 @@ export function buildK8sLureResponse(params: {
   if (path === '/') {
     const groupPaths = Object.keys(API_RESOURCES).filter((gv) => gv !== 'v1').map((gv) => `/apis/${gv}`);
     return json(200, { paths: ['/api', '/api/v1', '/apis', ...groupPaths, '/healthz', '/livez', '/readyz', '/version'] }, 'discovery');
+  }
+  const discoveryVersion = path === '/api' || path === '/apis' ? negotiateAggregatedDiscovery(params.accept) : null;
+  if (discoveryVersion) {
+    return {
+      ...json(200, aggregatedDiscovery(path === '/api', discoveryVersion), 'discovery'),
+      contentType: aggregatedDiscoveryContentType(discoveryVersion),
+      headers: { ...apiHeaders(), Vary: 'Accept' },
+    };
   }
   if (path === '/api') {
     return json(

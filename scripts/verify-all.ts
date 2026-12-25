@@ -51,6 +51,8 @@ try {
     'tests/v1-2-phase3-byo-planted.test.ts',
     'tests/v1-2-phase4-s3-k8s.test.ts',
     'tests/v1-2-phase5-mitre-jobs.test.ts',
+    'tests/v1-3-durable-state.test.ts',
+    'tests/v1-3-real-client-interop.test.ts',
   ]);
 
   runStep('CLI Init (Non-Interactive)', 'node', [

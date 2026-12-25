@@ -2,6 +2,18 @@
 
 All notable changes to **TokenMire** are documented in this file.
 
+## [1.3.0] - 2026-12-25
+
+### Added
+- **Global state via Durable Object (`TARPIT_DO`, class `TokenMireStateDO`):** every isolate forwards honey-scrubbed events to one Durable Object, so `/api/stats` and the pull SIEM / IOC feeds report global sessions and totals (`X-TokenMire-State: global` or `local`). The aggregate (totals, sessions, last 1,000 events) is persisted to Durable Object storage under `tm:state:v1` and rehydrated on cold start, so eviction or a deploy no longer empties the feeds. All Durable Object and storage calls fail open.
+- **Kubernetes aggregated discovery:** `/api` and `/apis` answer `apidiscovery.k8s.io/v2` to kubectl 1.30+ and `v2beta1` to clients that only accept v2beta1 (kubectl 1.26 to 1.29). The advertised server version is now 1.30 or later.
+- **S3 lure realism:** MD5 ETags, `Range` requests (206 / 416), `ListObjectsV2` paging, `delimiter` and `max-keys`.
+
+### Fixed (final review)
+- The push circuit breaker's half-open state allows exactly one probe at a time.
+- Ingested events with an invalid `ip` are stored as `unknown`, so they cannot inject lines into the IOC blocklist.
+- `PRODUCT_VERSION` (CEF and OCSF) and `package.json` report `1.3.0`.
+
 ## [1.2.0] - 2026-12-24
 
 ### Added

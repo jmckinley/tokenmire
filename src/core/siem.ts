@@ -15,7 +15,7 @@ import type { MitreAttackTechnique } from './types.ts';
 export type { SiemFormat };
 
 /** Product version stamped into CEF headers and OCSF metadata (matches package.json from v1.2.0). */
-export const PRODUCT_VERSION = '1.2.0';
+export const PRODUCT_VERSION = '1.3.0';
 const STIX_STATIC_CREATED = '2026-01-01T00:00:00.000Z';
 
 const SEVERITY_RANK: Record<AlertSeverity, number> = {
@@ -581,6 +581,32 @@ export class TelemetryStore {
 
   getMaxSeverityMap(): ReadonlyMap<string, AlertSeverity> {
     return this.maxSeverityByIp;
+  }
+
+  /**
+   * Replaces the store's contents with persisted state (oldest event first). Totals never drop below what the
+   * replayed events imply, so a trimmed persisted ring still restores the full running counters.
+   */
+  restore(
+    events: readonly TarpitEvent[],
+    totals: { totalHits: number; totalTokensBurned: number; totalTimeTrappedMs: number; totalCritical: number },
+    maxSeverityByIp: Iterable<[string, AlertSeverity]> = [],
+  ): void {
+    this.ring.fill(undefined);
+    this.head = 0;
+    this.count = 0;
+    this.maxSeverityByIp.clear();
+    this.totalHits = 0;
+    this.totalTokensBurned = 0;
+    this.totalTimeTrappedMs = 0;
+    this.totalCritical = 0;
+    const seeded = [...maxSeverityByIp].slice(-this.maxTrackedIps);
+    for (const [ip, sev] of seeded) this.maxSeverityByIp.set(ip, sev);
+    for (const ev of events.slice(-this.maxEvents)) this.record(ev);
+    this.totalHits = Math.max(this.totalHits, totals.totalHits);
+    this.totalTokensBurned = Math.max(this.totalTokensBurned, totals.totalTokensBurned);
+    this.totalTimeTrappedMs = Math.max(this.totalTimeTrappedMs, totals.totalTimeTrappedMs);
+    this.totalCritical = Math.max(this.totalCritical, totals.totalCritical);
   }
 
   getTotals() {

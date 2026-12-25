@@ -85,7 +85,7 @@ describe('Strict Data Standards & Schema Conformance Validator Suite', () => {
         const cef = formatCefEvent(ev);
         assert.ok(!/[\x00-\x1f\x7f]/.test(cef), 'CEF must contain zero control characters');
         // Validate the 7-pipe CEF header followed by the extension field
-        const hdrMatch = cef.match(/^CEF:0\|(TokenMire)\|(TarpitEngine)\|(1\.2\.0)\|([^|]+)\|([^|]+)\|([479])\|(.+)$/);
+        const hdrMatch = cef.match(/^CEF:0\|(TokenMire)\|(TarpitEngine)\|(1\.3\.0)\|([^|]+)\|([^|]+)\|([479])\|(.+)$/);
         assert.ok(hdrMatch, `Invalid CEF header structure: ${cef}`);
         assert.ok(hdrMatch![7]!.includes('src='), 'CEF extension must include src=');
       }

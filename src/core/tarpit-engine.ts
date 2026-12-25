@@ -23,7 +23,22 @@ import { SessionAndAlertManager } from './alerting.ts';
 import { AiDecoySynthesizer } from './ai-synthesizer.ts';
 import { SiemPushForwarder, TelemetryStore } from './siem.ts';
 import { handleAdminAndSiemRequest, normalizeAdminPrefix } from './dashboard.ts';
-import { clampKvWriteBudget } from './config.ts';
+import {
+  buildGraphqlUnauthorizedPayload,
+  buildUnauthorizedPayload,
+  hasAuthCredentials,
+  isAuthGatedHop,
+  isGraphqlAuthGated,
+  isOurEs256JwtShape,
+  presentedCredential,
+  presentedCredentialList,
+  redactFormBody,
+  redactQuery,
+  replayGateHaystack,
+  sha256Hex8,
+} from './credential-gate.ts';
+import { extractClientIp, getRateLimitKey } from './client-ip.ts';
+import { KvCanaryStore } from './kv-canary-store.ts';
 import {
   CadenceTracker,
   CanaryRegistry,
@@ -44,6 +59,10 @@ import type {
   TarpitConfig,
   TarpitEvent,
 } from './types.ts';
+
+// Public helpers that now live in focused modules, re-exported so existing imports keep working
+export { extractClientIp, getRateLimitKey, isValidIp } from './client-ip.ts';
+export { hasAuthCredentials, isAuthGatedHop, isGraphqlAuthGated } from './credential-gate.ts';
 
 export interface HandleResult {
   matched: boolean;
@@ -86,18 +105,6 @@ export function detectArtexIndicators(request: Request, url: URL): string[] {
   return indicators;
 }
 
-const AUTH_HEADER_NAMES = [
-  'authorization',
-  'x-api-key',
-  'x-auth-token',
-  'x-vault-token',
-  'x-api-token',
-  'cookie',
-  'x-goog-api-key',
-  'api-key',
-] as const;
-const AUTH_QUERY_PARAMS = ['key', 'token', 'api_key'] as const;
-
 /** Protocol lures that need more than the default 4 KB body (introspection queries, chat bodies, JSON-RPC). */
 const LARGE_BODY_CATEGORIES: ReadonlySet<DecoyCategory> = new Set<DecoyCategory>([
   'graphql_internal',
@@ -124,193 +131,8 @@ const REDACT_QUERY_CATEGORIES: ReadonlySet<DecoyCategory> = new Set<DecoyCategor
   'ai_config',
   'oidc_discovery',
 ]);
-/** Matched against the percent-decoded parameter name, so an encoded name (%6bey) cannot slip through. */
-const SENSITIVE_PARAM_RE = /^(?:key|token|api[-_]?key|access_token|id_token|refresh_token|client_secret|code|password|secret)$/i;
-const REDACTED = '[redacted]';
 /** Lures whose 200 is gated on a credential we issued; a Bearer JWT there is checked against our ES256 key. */
 const JWT_UNLOCK_CATEGORIES: ReadonlySet<DecoyCategory> = new Set<DecoyCategory>(['ai_mcp', 'ai_llm_api', 'oidc_discovery']);
-
-/** Query string rebuilt from the parsed parameters with every credential-named value redacted. */
-function redactQuery(url: URL): string {
-  if (!url.search) return '';
-  const parts: string[] = [];
-  for (const [name, value] of url.searchParams) {
-    parts.push(`${encodeURIComponent(name)}=${SENSITIVE_PARAM_RE.test(name.trim()) ? REDACTED : encodeURIComponent(value)}`);
-  }
-  return `?${parts.join('&')}`;
-}
-
-/** Redacts credential-named fields of form-encoded or JSON bodies before storing capturedSnippet. */
-function redactFormBody(body: string): string {
-  const head = body.trimStart();
-  if (head.startsWith('{') || head.startsWith('[')) {
-    return body.replace(
-      /("(?:key|token|api[-_]?key|access_token|id_token|refresh_token|client_secret|code|password|secret)"\s*:\s*)"(?:\\.|[^"\\])*"/gi,
-      `$1"${REDACTED}"`,
-    );
-  }
-  if (!body.includes('=')) return body;
-  return body
-    .split('&')
-    .map((pair) => {
-      const eq = pair.indexOf('=');
-      if (eq <= 0) return pair;
-      let name = pair.slice(0, eq);
-      try {
-        name = decodeURIComponent(name.replace(/\+/g, ' '));
-      } catch {
-        // malformed percent-encoding: match the raw name
-      }
-      return SENSITIVE_PARAM_RE.test(name.trim()) ? `${pair.slice(0, eq)}=${REDACTED}` : pair;
-    })
-    .join('&');
-}
-
-/** Bearer token or API key a request presents to a protocol lure (bounded; never logged in full). */
-function presentedCredential(request: Request, url: URL): string | undefined {
-  const bearer = /^Bearer\s+(\S+)$/i.exec((request.headers.get('authorization') ?? '').slice(0, 4200).trim());
-  if (bearer) return bearer[1]!.slice(0, 4096);
-  for (const name of ['x-api-key', 'api-key', 'x-goog-api-key']) {
-    const val = request.headers.get(name)?.trim();
-    if (val) return val.slice(0, 4096);
-  }
-  return url.searchParams.get('key')?.slice(0, 4096) || undefined;
-}
-
-async function sha256Hex8(value: string): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', TEXT_ENCODER.encode(value)));
-  return Array.from(digest.subarray(0, 4), (b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-function isAlgNoneOrEmptySigJwt(token: string): boolean {
-  if (!token.startsWith('eyJ')) return false;
-  const parts = token.split('.');
-  if (parts.length !== 3) return false;
-  if (!parts[2] || parts[2].length < 8) return true;
-  try {
-    const b64 = parts[0]!.replace(/-/g, '+').replace(/_/g, '/');
-    const hdr = JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4))) as { alg?: unknown };
-    return typeof hdr.alg === 'string' && hdr.alg.toLowerCase() === 'none';
-  } catch {
-    return false;
-  }
-}
-
-function isOurEs256JwtShape(token: string): boolean {
-  if (!token.startsWith('eyJ')) return false;
-  const parts = token.split('.');
-  if (parts.length !== 3) return false;
-  try {
-    const b64 = parts[0]!.replace(/-/g, '+').replace(/_/g, '/');
-    const hdr = JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4))) as { alg?: unknown; kid?: unknown };
-    return hdr.alg === 'ES256' && typeof hdr.kid === 'string' && hdr.kid.startsWith('k_');
-  } catch {
-    return false;
-  }
-}
-
-function isPlausibleCredentialValue(val: string): boolean {
-  const trimmed = val.trim();
-  if (!trimmed) return false;
-  const bearerMatch = /^Bearer\s+(\S{12,})$/i.exec(trimmed);
-  if (bearerMatch) {
-    return !isAlgNoneOrEmptySigJwt(bearerMatch[1]!);
-  }
-  if (/^Basic\s+[A-Za-z0-9+/=]{8,}$/i.test(trimmed)) return true;
-  if (/^AKIA[A-Z2-7]{16}$/.test(trimmed)) return true;
-  if (/^(?:sk_live_|ghs_|ghp_|npm_|hvs\.|sk-proj-|xoxb-|SG\.|TmpAdm!|rec-)\S{6,}$/.test(trimmed)) return true;
-  // Cookie header: require at least one cookie value >= 16 chars (rejects junk like "a=b")
-  if (trimmed.includes('=')) {
-    return trimmed.split(';').some((pair) => {
-      const eq = pair.indexOf('=');
-      return eq > 0 && pair.slice(eq + 1).trim().length >= 16;
-    });
-  }
-  // Standalone API key / query token: require >= 12 non-whitespace chars
-  return /^\S{12,}$/.test(trimmed);
-}
-
-/** True when the request carries a plausibly shaped auth credential (rejects junk like "a=b" or "x"). */
-export function hasAuthCredentials(request: Request, url: URL): boolean {
-  for (const name of AUTH_HEADER_NAMES) {
-    const val = request.headers.get(name);
-    if (val && isPlausibleCredentialValue(val)) return true;
-  }
-  for (const param of AUTH_QUERY_PARAMS) {
-    const val = url.searchParams.get(param);
-    if (val && isPlausibleCredentialValue(val)) return true;
-  }
-  return false;
-}
-
-/** Labyrinth hops under /secrets/ or /credentials/ (or every hop when authGateLabyrinth is on) require auth. */
-export function isAuthGatedHop(config: TarpitConfig, url: URL): boolean {
-  if (config.authGateLabyrinth) return true;
-  const segmented = `${url.pathname.toLowerCase().replace(/\/+$/, '')}/`;
-  return segmented.includes('/secrets/') || segmented.includes('/credentials/');
-}
-
-/**
- * True when GraphQL execution requires a credential: AUTH_GATE_GRAPHQL 'true', or 'auto' while
- * authGateMode is 'strict' or tarpitMode is 'stealth'. Default 'false' keeps GraphQL open.
- */
-export function isGraphqlAuthGated(config: TarpitConfig): boolean {
-  const mode = config.authGateGraphql ?? 'false';
-  if (mode === 'true') return true;
-  if (mode === 'auto') return config.authGateMode === 'strict' || config.tarpitMode === 'stealth';
-  return false;
-}
-
-/**
- * Exact credential values a request presents, deduplicated, in a fixed priority order: the token after an
- * auth scheme (or the raw value) of each non-cookie auth header, then the credential query parameters, then
- * each cookie value. Cookies come last because a client can send any number of them. Strict mode only
- * accepts a canary found here verbatim, so a known value buried inside some other string (or a jti inside a
- * forged JWT) unlocks nothing.
- */
-function presentedCredentialList(request: Request, url: URL): string[] {
-  const out = new Set<string>();
-  const add = (v: string | null | undefined) => {
-    const t = v?.trim();
-    if (t) out.add(t.slice(0, 4096));
-  };
-  for (const name of AUTH_HEADER_NAMES) {
-    if (name === 'cookie') continue;
-    const raw = request.headers.get(name)?.slice(0, 4200).trim();
-    if (!raw) continue;
-    const scheme = /^(?:Bearer|Token)\s+(\S+)$/i.exec(raw);
-    add(scheme ? scheme[1] : raw);
-  }
-  for (const param of AUTH_QUERY_PARAMS) add(url.searchParams.get(param));
-  const cookie = request.headers.get('cookie')?.slice(0, 4200).trim();
-  if (cookie) {
-    for (const pair of cookie.split(';')) {
-      const eq = pair.indexOf('=');
-      if (eq > 0) add(pair.slice(eq + 1));
-    }
-  }
-  return [...out];
-}
-
-function buildGraphqlUnauthorizedPayload(): DecoyPayload {
-  return {
-    status: 401,
-    contentType: 'application/json; charset=utf-8',
-    cacheControl: 'no-store',
-    headers: { 'WWW-Authenticate': 'Bearer realm="graphql"' },
-    body: JSON.stringify({ errors: [{ message: 'Authentication required', extensions: { code: 'UNAUTHENTICATED' } }] }),
-  };
-}
-
-function buildUnauthorizedPayload(): DecoyPayload {
-  return {
-    status: 401,
-    contentType: 'application/json; charset=utf-8',
-    cacheControl: 'no-store',
-    headers: { 'WWW-Authenticate': 'Bearer realm="api"' },
-    body: JSON.stringify({ error: 'unauthorized', message: 'Valid bearer token or API key required.' }),
-  };
-}
 
 // No per-request cap on AKIA candidates: once a window's pool is cached each check is one Map probe, far
 // cheaper than the regex scan that produced the candidates, and a cap would let junk ids hide a real one.
@@ -321,18 +143,6 @@ const AKIA_ID_RE = /^AKIA[A-Z2-7]{16}$/;
  */
 const K8S_REPLAY_WINDOWS_BACK = 7;
 
-/** Cheap substring-gate text (query, body, bounded auth headers) checked before any candidate regex scan. */
-function replayGateHaystack(request: Request, url: URL, bodyText: string): string {
-  let haystack = `${url.search}\n${bodyText}`;
-  for (const name of AUTH_HEADER_NAMES) {
-    const val = request.headers.get(name);
-    if (val) haystack += `\n${val.slice(0, 4096)}`;
-  }
-  return haystack;
-}
-
-const KV_CANARY_PREFIX = 'canary:sha256:';
-const KV_CANARY_TTL_SEC = 86_400;
 /** KV reads for scan candidates (body, query, header substrings) beyond the presented credentials. */
 const KV_MAX_LOOKUPS_PER_REQUEST = 8;
 /**
@@ -343,138 +153,11 @@ const KV_MAX_LOOKUPS_PER_REQUEST = 8;
 const KV_MAX_PRESENTED_LOOKUPS = 16;
 /** ES256-shaped presented values checked per request (a wrong kid is rejected before any crypto). */
 const MAX_ES256_VERIFICATIONS = 16;
-const KV_MAX_PUTS_PER_REQUEST = 16;
-const KV_MISS_CACHE_TTL_MS = 5_000;
-const KV_MISS_CACHE_MAX = 2000;
-const KV_WRITE_BUDGET_WINDOW_MS = 60_000;
-const KV_WRITE_BUDGET_MAX_IPS = 2000;
-/** Bound on the "already written to KV" value set; evicted values are simply offered to KV again. */
-const KV_PERSISTED_MAX = 5000;
 /** Upper bound on a matched HEAD TTFB sleep so a huge baseTtfbMs cannot pin a body-less request open. */
 const MAX_HEAD_TTFB_MS = 10_000;
 
-async function kvCanaryKey(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', TEXT_ENCODER.encode(value));
-  const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-  return `${KV_CANARY_PREFIX}${hex}`;
-}
-const VALID_CANARY_TYPES = new Set<CanaryType>([
-  'aws_access_key', 'jwt_token', 'jwt_jti', 'api_secret', 'session_cookie', 'session_id',
-  'git_token', 'npm_token', 'seed_password', 'recovery_code',
-  'openai_key', 'anthropic_key', 'google_ai_key', 'hf_token', 'llm_gateway_key', 'mcp_token',
-]);
-
-function parseKvCanary(raw: string, expectedValue: string): CanaryArtifact | null {
-  try {
-    const parsed = JSON.parse(raw) as Partial<CanaryArtifact>;
-    if (
-      parsed &&
-      parsed.value === expectedValue &&
-      typeof parsed.type === 'string' &&
-      VALID_CANARY_TYPES.has(parsed.type) &&
-      typeof parsed.issuedToIp === 'string' &&
-      typeof parsed.issuedPath === 'string' &&
-      typeof parsed.issuedAt === 'string'
-    ) {
-      return {
-        type: parsed.type,
-        value: parsed.value,
-        issuedToIp: parsed.issuedToIp.slice(0, 64),
-        issuedPath: parsed.issuedPath.slice(0, 512),
-        issuedAt: parsed.issuedAt.slice(0, 64),
-      };
-    }
-  } catch {
-    // ignore corrupt KV entries
-  }
-  return null;
-}
-
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
-
-const IPV4_RE = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
-
-function isValidIpv6(candidate: string): boolean {
-  if (!candidate.includes(':') || candidate.length < 2 || candidate.length > 45) return false;
-  if (/[^0-9a-fA-F:]/.test(candidate)) return false;
-  const doubleColons = candidate.split('::');
-  if (doubleColons.length > 2) return false;
-  if (doubleColons.length === 2) {
-    const left = doubleColons[0] ? doubleColons[0].split(':') : [];
-    const right = doubleColons[1] ? doubleColons[1].split(':') : [];
-    const groups = [...left, ...right];
-    if (groups.length > 7) return false;
-    return groups.every((g) => /^[0-9a-fA-F]{1,4}$/.test(g));
-  }
-  const groups = candidate.split(':');
-  return groups.length === 8 && groups.every((g) => /^[0-9a-fA-F]{1,4}$/.test(g));
-}
-
-/** Expands an IPv6 address ('::' compression included) to 8 lowercase, zero-padded hextets; null if malformed. */
-function expandIpv6Hextets(ip: string): string[] | null {
-  const halves = ip.split('::');
-  if (halves.length > 2) return null;
-  const compressed = halves.length === 2;
-  const head = halves[0] ? halves[0].split(':') : [];
-  const tail = compressed && halves[1] ? halves[1].split(':') : [];
-  const missing = 8 - head.length - tail.length;
-  if (compressed ? missing < 1 : missing !== 0) return null;
-  const groups = [...head, ...Array<string>(compressed ? missing : 0).fill('0'), ...tail];
-  if (!groups.every((g) => /^[0-9a-fA-F]{1,4}$/.test(g))) return null;
-  return groups.map((g) => g.toLowerCase().padStart(4, '0'));
-}
-
-/**
- * Bucket key shared by the concurrency limiter and the KV write budget. IPv6 addresses are bucketed by their
- * canonical /64 prefix (fully expanded first, so every textual spelling of one /64 lands in the same bucket)
- * so a single /64 cannot exhaust global concurrency, churn LRU or multiply its KV write budget.
- */
-export function getRateLimitKey(ip: string): string {
-  if (!ip.includes(':')) return ip;
-  const hextets = expandIpv6Hextets(ip);
-  // Malformed input never reaches here via extractClientIp; keep a stable textual bucket just in case
-  if (!hextets) return `v6:${ip.toLowerCase().split(':').slice(0, 4).join(':')}::/64`;
-  return `v6:${hextets.slice(0, 4).join(':')}::/64`;
-}
-export function isValidIp(candidate: string): boolean {
-  if (!candidate || candidate.length > 45) return false;
-  if (IPV4_RE.test(candidate)) return true;
-  return isValidIpv6(candidate);
-}
-
-export function extractClientIp(
-  request: Request,
-  config: TarpitConfig,
-  socketRemoteAddress?: string,
-): string {
-  const pickValid = (val: string | undefined): string | null => {
-    const trimmed = val?.trim().replace(/^::ffff:/i, '');
-    return trimmed && isValidIp(trimmed) ? trimmed : null;
-  };
-
-  if (config.trustedProxy === 'cloudflare') {
-    const cfIp = pickValid(request.headers.get('cf-connecting-ip') ?? undefined);
-    if (cfIp) return cfIp;
-  }
-  if (config.trustedProxy === 'xff') {
-    const rawXff = request.headers.get('x-forwarded-for');
-    if (rawXff) {
-      // Standard reverse proxies append client IP to the right; pick Nth-from-right based on trustedProxyHops
-      const parts = rawXff
-        .split(',')
-        .map((p) => p.trim())
-        .filter(Boolean);
-      const hops = Math.max(1, config.trustedProxyHops ?? 1);
-      const idx = Math.max(0, parts.length - hops);
-      const xff = pickValid(parts[idx]);
-      if (xff) return xff;
-    }
-    const xri = pickValid(request.headers.get('x-real-ip') ?? undefined);
-    if (xri) return xri;
-  }
-  return pickValid(socketRemoteAddress) ?? 'unknown';
-}
 
 function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
   if (ms <= 0) return Promise.resolve(true);
@@ -618,12 +301,9 @@ export class TarpitEngine {
   private readonly siemForwarder: SiemPushForwarder;
   private readonly canaryRegistry: CanaryRegistry;
   private readonly cadenceTracker: CadenceTracker;
-  private readonly onEvent?: (event: TarpitEvent) => void;
-  private readonly canaryStore?: KvNamespaceLike;
-  private readonly kvMissCache = new Map<string, number>();
-  private readonly kvWritesByIp = new Map<string, { windowMin: number; count: number }>();
-  /** Canary values written (or queued) to KV by this isolate, tracked separately from the local registry. */
-  private readonly kvPersistedKeys = new Set<string>();
+  private readonly onEvent?: (event: TarpitEvent, waitUntil?: (p: Promise<unknown>) => void) => void;
+  /** Shared KV canary store bookkeeping (a no-op without options.canaryStore). */
+  private readonly kvCanaries: KvCanaryStore;
   private readonly activeStreamsByIp = new Map<string, number>();
   private totalActiveStreams = 0;
   private epoch = 0;
@@ -636,7 +316,11 @@ export class TarpitEngine {
   constructor(
     config: TarpitConfig,
     options?: {
-      onEvent?: (event: TarpitEvent) => void;
+      /**
+       * Called with every recorded (MITRE-enriched, honey-scrubbed) event. `waitUntil` is the per-request
+       * background-task hook (Cloudflare ctx.waitUntil) when the caller supplied one.
+       */
+      onEvent?: (event: TarpitEvent, waitUntil?: (p: Promise<unknown>) => void) => void;
       fetchFn?: typeof fetch;
       /** Optional shared KV (e.g. Cloudflare TARPIT_KV) for cross-isolate canary replay detection. */
       canaryStore?: KvNamespaceLike;
@@ -657,7 +341,7 @@ export class TarpitEngine {
     this.canaryRegistry = new CanaryRegistry(2000);
     this.cadenceTracker = new CadenceTracker(2000);
     this.onEvent = options?.onEvent;
-    this.canaryStore = options?.canaryStore;
+    this.kvCanaries = new KvCanaryStore(config, options?.canaryStore);
   }
 
   /**
@@ -683,8 +367,8 @@ export class TarpitEngine {
     // BYO honey keys: config-derived, so stateless too. Artifacts carry a masked hint, never the raw value
     const byo = this.detectByoHoney(request, gateHaystack, url, nowMs);
     const local = byo.length > 0 ? [...withAkia, ...byo] : withAkia;
-    const store = this.canaryStore;
-    if (!store || (!hasAuthCredentials(request, url) && !bodyText)) return local;
+    const kv = this.kvCanaries;
+    if (!kv.enabled || (!hasAuthCredentials(request, url) && !bodyText)) return local;
 
     const localValues = new Set(local.map((c) => c.value));
     const honeyValues = new Set(this.honey.values);
@@ -696,7 +380,7 @@ export class TarpitEngine {
       !honeyValues.has(t) &&
       !t.startsWith('AKIA') &&
       !isStatelessCanaryShape(t) &&
-      !this.isKvMissCached(t, nowMs);
+      !kv.isKvMissCached(t, nowMs);
 
     // Tier 1: presented credential values (auth headers, credential query params, then cookies) that are
     // canary-shaped, with their own budget so body / query padding can never evict them.
@@ -718,27 +402,13 @@ export class TarpitEngine {
     const candidates = [...presentedTier, ...scanTier];
     if (candidates.length === 0) return local;
 
-    const found = await Promise.all(
-      candidates.map(async (token) => {
-        try {
-          const key = await kvCanaryKey(token);
-          const raw = await store.get(key);
-          if (raw === null) {
-            this.rememberKvMiss(token, nowMs);
-            return null;
-          }
-          return parseKvCanary(raw, token);
-        } catch {
-          return null;
-        }
-      }),
-    );
+    const found = await kv.lookupCanaries(candidates, nowMs);
     const merged = [...local];
     for (const artifact of found) {
       if (!artifact || localValues.has(artifact.value)) continue;
       localValues.add(artifact.value);
       this.canaryRegistry.register(artifact);
-      this.markKvPersisted(artifact.value);
+      kv.markKvPersisted(artifact.value);
       merged.push(artifact);
     }
     return merged;
@@ -923,107 +593,22 @@ export class TarpitEngine {
     return rootLure ? { decoy: rootLure, catalog: buildDecoyCatalog(this.config, nowMs, epoch) } : null;
   }
 
-  private isKvMissCached(token: string, nowMs: number): boolean {
-    const expiry = this.kvMissCache.get(token);
-    if (expiry === undefined) return false;
-    if (expiry > nowMs) return true;
-    this.kvMissCache.delete(token);
-    return false;
+  /** KV bookkeeping views kept on the engine for introspection (and the existing regression tests). */
+  private get kvWritesByIp(): Map<string, { windowMin: number; count: number }> {
+    return this.kvCanaries.kvWritesByIp;
   }
 
-  private rememberKvMiss(token: string, nowMs: number): void {
-    if (this.kvMissCache.size >= KV_MISS_CACHE_MAX) {
-      const oldest = this.kvMissCache.keys().next().value;
-      if (oldest !== undefined) this.kvMissCache.delete(oldest);
-    }
-    this.kvMissCache.set(token, nowMs + KV_MISS_CACHE_TTL_MS);
+  private get kvPersistedKeys(): Set<string> {
+    return this.kvCanaries.kvPersistedKeys;
   }
 
-  /**
-   * Reserves up to `wanted` KV writes from the client's per-minute budget and returns how many were granted.
-   * IPv6 clients are bucketed by /64 (same key as the concurrency limiter) so one prefix shares one budget.
-   * This is a per-isolate, per-IP rate limit: it curbs KV write volume but is not a global or daily quota.
-   */
   private reserveKvWrites(ip: string, wanted: number, nowMs: number): number {
-    const cap = clampKvWriteBudget(this.config.maxKvWritesPerIpPerMinute);
-    if (cap === 0 || wanted <= 0) return 0;
-    const key = getRateLimitKey(ip);
-    const windowMin = Math.floor(nowMs / KV_WRITE_BUDGET_WINDOW_MS);
-    let entry = this.kvWritesByIp.get(key);
-    // Always re-insert at the tail (delete + set) so Map order is least-recently-used first and an
-    // exhausted client that keeps asking cannot be evicted into a fresh budget within the same minute
-    this.kvWritesByIp.delete(key);
-    if (!entry || entry.windowMin !== windowMin) {
-      if (this.kvWritesByIp.size >= KV_WRITE_BUDGET_MAX_IPS) this.evictKvBudgetEntries(windowMin);
-      entry = { windowMin, count: 0 };
-    }
-    this.kvWritesByIp.set(key, entry);
-    // Never negative: the cap can drop at runtime below what was already spent this minute
-    const granted = Math.min(wanted, Math.max(0, cap - entry.count));
-    entry.count += granted;
-    return granted;
+    return this.kvCanaries.reserveKvWrites(ip, wanted, nowMs);
   }
 
-  /** Makes room in the budget map: drops every expired-window entry, else the least recently used active one. */
-  private evictKvBudgetEntries(windowMin: number): void {
-    let evicted = false;
-    for (const [key, entry] of this.kvWritesByIp) {
-      if (entry.windowMin !== windowMin) {
-        this.kvWritesByIp.delete(key);
-        evicted = true;
-      }
-    }
-    if (evicted) return;
-    const oldest = this.kvWritesByIp.keys().next().value;
-    if (oldest !== undefined) this.kvWritesByIp.delete(oldest);
-  }
-
-  private markKvPersisted(value: string): void {
-    if (this.kvPersistedKeys.has(value)) return;
-    if (this.kvPersistedKeys.size >= KV_PERSISTED_MAX) {
-      const oldest = this.kvPersistedKeys.values().next().value;
-      if (oldest !== undefined) this.kvPersistedKeys.delete(oldest);
-    }
-    this.kvPersistedKeys.add(value);
-  }
-
-  /**
-   * Persists emitted high-value canaries (not bulk AKIA keys) that are not in KV yet, using SHA-256 hashed
-   * KV keys, within the client's per-minute KV write budget. "In KV" is tracked separately from the local
-   * registry: a canary skipped over budget (or whose put failed) stays local-only for now and is offered
-   * to KV again the next time any client is served it.
-   */
+  /** Persists emitted high-value canaries to KV (see KvCanaryStore.persistCanaries). */
   private persistCanaries(artifacts: CanaryArtifact[], ip: string, nowMs: number): Promise<unknown> | null {
-    const store = this.canaryStore;
-    if (!store) return null;
-    const seen = new Set<string>();
-    const candidates: CanaryArtifact[] = [];
-    for (const c of artifacts) {
-      // Seed-derived AI canaries are detected statelessly by every isolate: persisting them would only burn KV writes
-      if (c.type === 'aws_access_key' || c.type === 'k8s_sa_token' || STATELESS_CANARY_TYPES.has(c.type)) continue;
-      // The kubeconfig token is also scraped from the decoy body as a generic JWT: recomputable, so never written
-      if (this.isK8sSaToken(c.value, nowMs)) continue;
-      if (seen.has(c.value) || this.kvPersistedKeys.has(c.value)) continue;
-      seen.add(c.value);
-      candidates.push(c);
-      if (candidates.length >= KV_MAX_PUTS_PER_REQUEST) break;
-    }
-    const toWrite = candidates.slice(0, this.reserveKvWrites(ip, candidates.length, nowMs));
-    if (toWrite.length === 0) return null;
-    return Promise.allSettled(
-      toWrite.map(async (c) => {
-        // Marked when the write is queued (so concurrent requests do not double-spend budget on the same
-        // value) and unmarked if the put fails, so only successful writes stay recorded as persisted
-        this.markKvPersisted(c.value);
-        try {
-          const key = await kvCanaryKey(c.value);
-          await store.put(key, JSON.stringify(c), { expirationTtl: KV_CANARY_TTL_SEC });
-        } catch (err) {
-          this.kvPersistedKeys.delete(c.value);
-          throw err;
-        }
-      }),
-    );
+    return this.kvCanaries.persistCanaries(artifacts, ip, nowMs, (value) => this.isK8sSaToken(value, nowMs));
   }
 
   /**
@@ -1231,7 +816,7 @@ export class TarpitEngine {
       session,
     });
     this.telemetry.record(event);
-    this.onEvent?.(event);
+    this.onEvent?.(event, options?.waitUntil);
     const bgTasks = Promise.allSettled([
       this.sessionAlerts.dispatchAlert(this.config, event, nowMs),
       this.siemForwarder.push(this.config, event),
@@ -1361,6 +946,7 @@ export class TarpitEngine {
         bucket: match.index.s3Bucket,
         createdAt: new Date(k8sWindowStartMs(this.config, match.windowId) - 86_400_000 * 90).toISOString().replace(/\.\d{3}Z$/, '.000Z'),
         sigv4,
+        range: request.headers.get('range'),
         objects: async () => {
           const pool = await getWindowAkiaPool(seed, match.windowId).catch(() => []);
           return buildS3Objects(this.config, match.windowId, k8sWindowStartMs(this.config, match.windowId), match.index.s3Bucket, pool);
@@ -1404,6 +990,7 @@ export class TarpitEngine {
       authenticated,
       org: this.orgSlug(),
       pool,
+      accept: request.headers.get('accept'),
     });
     return this.serveDirect({
       ...base,
@@ -1422,6 +1009,11 @@ export class TarpitEngine {
 
   getEpoch(): number {
     return this.epoch;
+  }
+
+  /** This isolate's running telemetry totals (compared against a TARPIT_DO snapshot before preferring it). */
+  getTelemetryTotals(): ReturnType<TelemetryStore['getTotals']> {
+    return this.telemetry.getTotals();
   }
 
   getCatalog(nowMs = Date.now()) {
@@ -1549,7 +1141,7 @@ export class TarpitEngine {
       session,
     });
     this.telemetry.record(event);
-    this.onEvent?.(event);
+    this.onEvent?.(event, options?.waitUntil);
     const bgTasks = Promise.allSettled([
       this.sessionAlerts.dispatchAlert(this.config, event, nowMs),
       this.siemForwarder.push(this.config, event),
@@ -2015,7 +1607,7 @@ export class TarpitEngine {
       });
 
       this.telemetry.record(event);
-      this.onEvent?.(event);
+      this.onEvent?.(event, options?.waitUntil);
 
       const alertPromise = this.sessionAlerts.dispatchAlert(this.config, event, nowMs);
       const siemPromise = this.siemForwarder.push(this.config, event);

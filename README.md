@@ -100,8 +100,8 @@ npm run doctor                                   # Preflight config validator (p
 node src/cli.ts doctor --compare https://your-origin.example/   # Diff origin vs decoy response headers
 node src/cli.ts mint-canary --type mcp --label ci-laptop --origin https://your-origin.example > .mcp.json
 npm run dev                                      # Start local server (auto-loads .env)
-npm run verify                                   # Full verification harness (467 tests, >=90% V8 coverage, CLI init/doctor)
-npm run test:coverage                            # Run 467 tests with V8 coverage thresholds
+npm run verify                                   # Full verification harness (505 tests, >=90% V8 coverage, CLI init/doctor)
+npm run test:coverage                            # Run 505 tests with V8 coverage thresholds
 node src/cli.ts paths --seed <seed> --org acme   # Preview polymorphic decoy catalog
 node src/cli.ts test-alert --format slack        # Preview or send a test alert (--webhook <url> --send)
 node scripts/demo-attack.ts http://localhost:8787 # Simulate an automated agent loop

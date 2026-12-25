@@ -10,6 +10,8 @@
  */
 import { constantTimeEqual } from './hmac-canaries.ts';
 import { llmCanaryKey } from './ai-canaries.ts';
+import { md5Hex } from './md5.ts';
+import { listBucketXml, MINIO_OWNER_ID, parseByteRange, S3_XMLNS, xmlEscape } from './s3-listing.ts';
 import { createRng, pick, randInt } from './prng.ts';
 import type { HmacAkiaPoolEntry } from './hmac-canaries.ts';
 import type { TarpitConfig } from './types.ts';
@@ -20,11 +22,13 @@ const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b78
 const MAX_CLOCK_SKEW_MS = 15 * 60_000;
 const MAX_SIGNED_HEADERS = 32;
 const MAX_AUTH_HEADER_LEN = 2048;
-const S3_XMLNS = 'http://s3.amazonaws.com/doc/2006-03-01/';
-/** MinIO's fixed owner id for the root account. */
-const MINIO_OWNER_ID = '02d6176db174dc93cb1b899f7c6078f08654445fe8cf1b6ce98d8855f66bdbf4';
+/** Region the lure claims (GetBucketLocation, and the region every real client signs for by default). */
+export const S3_LURE_REGION = 'us-east-1';
 const AUTH_RE = /^AWS4-HMAC-SHA256\s+(.+)$/;
 const AMZ_DATE_RE = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/;
+
+export { parseByteRange } from './s3-listing.ts';
+export type { ByteRange } from './s3-listing.ts';
 
 export type SigV4Failure = 'AccessDenied' | 'InvalidAccessKeyId' | 'SignatureDoesNotMatch' | 'RequestTimeTooSkewed';
 
@@ -181,14 +185,6 @@ export function sigV4SecretLookup(
   };
 }
 
-/** Characters XML 1.0 forbids outright (even escaped): C0 controls other than tab, LF and CR. */
-const XML_INVALID_CHARS = /[\x00-\x08\x0b\x0c\x0e-\x1f]/g;
-
-/** Escapes markup characters and drops XML-invalid control characters, so a key like a%01b stays well-formed. */
-function xmlEscape(value: string): string {
-  return value.replace(XML_INVALID_CHARS, '').replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' })[c]!);
-}
-
 function randomHex(bytes: number): string {
   return toHex(crypto.getRandomValues(new Uint8Array(bytes)));
 }
@@ -208,6 +204,8 @@ export type S3Action =
   | 'head_bucket'
   | 'get_object'
   | 'head_object'
+  | 'bucket_location'
+  | 'range_not_satisfiable'
   | 'denied'
   | 'not_found'
   | 'write_denied';
@@ -315,16 +313,9 @@ export async function buildS3Objects(
     ['terraform/prod.tfstate', 'application/json', TEXT_ENCODER.encode(tfstate)],
     ['ai-evals/export.json.gz', 'application/gzip', await gzip(evals)],
   ];
-  return Promise.all(
-    raw.map(async ([key, contentType, bytes]) => ({
-      key,
-      contentType,
-      bytes,
-      // S3 ETags are an MD5 of the body; WebCrypto has no MD5, so a SHA-256 prefix of the same width stands in
-      etag: `"${toHex(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>)).slice(0, 32)}"`,
-      lastModified,
-    })),
-  );
+  // A single-part S3 ETag is the quoted MD5 of the exact stored bytes (gzip output included), so clients that
+  // verify downloads (aws s3 cp, boto3, rclone, `md5sum`) find it consistent
+  return raw.map(([key, contentType, bytes]) => ({ key, contentType, bytes, etag: `"${md5Hex(bytes)}"`, lastModified }));
 }
 
 function minioHeaders(extra: Record<string, string> = {}): Record<string, string> {
@@ -349,6 +340,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   RequestTimeTooSkewed: "The difference between the request time and the server's time is too large.",
   NoSuchBucket: 'The specified bucket does not exist',
   NoSuchKey: 'The specified key does not exist.',
+  InvalidRange: 'The requested range is not satisfiable',
 };
 
 function xmlResponse(status: number, xml: string, action: S3Action, extra: Partial<S3LureResponse> = {}): S3LureResponse {
@@ -367,27 +359,6 @@ function s3Error(status: number, code: string, resource: string, action: S3Actio
   return { status, contentType: 'application/xml', headers, body: TEXT_ENCODER.encode(xml), action };
 }
 
-function listBucketXml(bucket: string, objects: readonly S3LureObject[], url: URL): string {
-  const prefix = (url.searchParams.get('prefix') ?? '').slice(0, 1024);
-  const v2 = url.searchParams.get('list-type') === '2';
-  // S3 lists keys in ascending binary (UTF-8) order; for these ASCII keys that is code-unit order
-  const shown = objects.filter((o) => o.key.startsWith(prefix)).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-  const owner = `<Owner><ID>${MINIO_OWNER_ID}</ID><DisplayName>minio</DisplayName></Owner>`;
-  const contents = shown
-    .map(
-      (o) =>
-        `<Contents><Key>${xmlEscape(o.key)}</Key><LastModified>${o.lastModified}</LastModified><ETag>${xmlEscape(o.etag)}</ETag>` +
-        `<Size>${o.bytes.length}</Size>${v2 ? '' : owner}<StorageClass>STANDARD</StorageClass></Contents>`,
-    )
-    .join('');
-  return (
-    '<?xml version="1.0" encoding="UTF-8"?>\n' +
-    `<ListBucketResult xmlns="${S3_XMLNS}"><Name>${xmlEscape(bucket)}</Name><Prefix>${xmlEscape(prefix)}</Prefix>` +
-    (v2 ? `<KeyCount>${shown.length}</KeyCount>` : '<Marker></Marker>') +
-    `<MaxKeys>1000</MaxKeys><Delimiter></Delimiter><IsTruncated>false</IsTruncated>${contents}</ListBucketResult>`
-  );
-}
-
 /**
  * Answers one request under the S3 base path. `sigv4` is the verification result; `objects` is only built
  * (lazily) once the request is validly signed, so unauthenticated traffic never pays for gzip or HMACs.
@@ -400,6 +371,8 @@ export async function buildS3LureResponse(params: {
   createdAt: string;
   sigv4: SigV4Result;
   objects: () => Promise<S3LureObject[]>;
+  /** Raw `Range` request header, honoured on GET / HEAD object. */
+  range?: string | null;
 }): Promise<S3LureResponse> {
   const { method, url, subPath, bucket, sigv4 } = params;
   const resource = url.pathname;
@@ -426,16 +399,38 @@ export async function buildS3LureResponse(params: {
   const objects = await params.objects();
   if (!key) {
     if (method === 'HEAD') return { ...xmlResponse(200, '', 'head_bucket'), body: new Uint8Array() };
+    if (url.searchParams.has('location')) {
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<LocationConstraint xmlns="${S3_XMLNS}">${S3_LURE_REGION}</LocationConstraint>`;
+      return xmlResponse(200, xml, 'bucket_location');
+    }
     return xmlResponse(200, listBucketXml(bucket, objects, url), 'list_objects', { triggerReason: 's3_bucket_listed_in_tarpit' });
   }
   const obj = objects.find((o) => o.key === key);
   if (!obj) return s3Error(404, 'NoSuchKey', resource, 'not_found', bucket, key);
+  const action: S3Action = method === 'HEAD' ? 'head_object' : 'get_object';
+  const lastModified = new Date(obj.lastModified).toUTCString();
+  const total = obj.bytes.length;
+  const range = parseByteRange(params.range, total);
+  if (range === 'unsatisfiable') {
+    const err = s3Error(416, 'InvalidRange', resource, 'range_not_satisfiable', bucket, key);
+    return { ...err, headers: { ...err.headers, 'Content-Range': `bytes */${total}` } };
+  }
+  if (range) {
+    return {
+      status: 206,
+      contentType: obj.contentType,
+      headers: minioHeaders({ ETag: obj.etag, 'Last-Modified': lastModified, 'Content-Range': `bytes ${range.start}-${range.end}/${total}` }),
+      body: obj.bytes.slice(range.start, range.end + 1),
+      action,
+      triggerReason: 's3_object_fetched_in_tarpit',
+    };
+  }
   return {
     status: 200,
     contentType: obj.contentType,
-    headers: minioHeaders({ ETag: obj.etag, 'Last-Modified': new Date(obj.lastModified).toUTCString() }),
+    headers: minioHeaders({ ETag: obj.etag, 'Last-Modified': lastModified }),
     body: obj.bytes,
-    action: method === 'HEAD' ? 'head_object' : 'get_object',
+    action,
     triggerReason: 's3_object_fetched_in_tarpit',
   };
 }
