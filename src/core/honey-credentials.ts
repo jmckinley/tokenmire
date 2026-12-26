@@ -91,16 +91,139 @@ function encodedPattern(value: string): RegExp {
   return re;
 }
 
-/** True when `text` carries `value` raw or in any decodable spelling (percent, double-percent, JSON escapes). */
+const TEXT_ENCODER = new TextEncoder();
+
+/** Literal base64 spellings of one alignment of a value, plus a regex for its escaped spellings. */
+interface Base64Matcher {
+  /** Standard and URL-safe alphabet spellings (identical when the core has no '+' or '/'). */
+  literals: string[];
+  /** The same core with every character in any percent / JSON-escaped spelling. */
+  pattern: RegExp;
+  /** The character before / after the core also carries bits of the value (shared with a neighbouring byte). */
+  lead: boolean;
+  trail: boolean;
+}
+
+/** A [start, end) span of text holding a base64 core, and whether its neighbours carry value bits too. */
+interface Base64Span {
+  start: number;
+  end: number;
+  lead: boolean;
+  trail: boolean;
+}
+
+const BASE64_CACHE = new Map<string, Base64Matcher[]>();
+
+/**
+ * Base64 "cores" of a value: for each of the three byte alignments it can have inside an encoded string
+ * (alone, or after a `user:` prefix as in Basic auth), the run of base64 characters determined by the value
+ * alone, whatever precedes or follows it. A text carries the value base64-encoded exactly when it contains one
+ * of them, so no decoding of attacker-controlled text is ever needed.
+ */
+function base64Matchers(value: string): Base64Matcher[] {
+  let matchers = BASE64_CACHE.get(value);
+  if (matchers) return matchers;
+  const bytes = TEXT_ENCODER.encode(value);
+  matchers = [];
+  for (let offset = 0; offset < 3; offset++) {
+    let bin = '\0'.repeat(offset);
+    for (const b of bytes) bin += String.fromCharCode(b);
+    const bits = (offset + bytes.length) * 8;
+    // Characters touched by the padding prefix or by whatever byte follows the value are not part of the core
+    const core = btoa(bin).replace(/=+$/, '').slice(Math.ceil((offset * 8) / 6), Math.floor(bits / 6));
+    if (core.length < MIN_HONEY_LEN) continue;
+    const urlSafe = core.replace(/\+/g, '-').replace(/\//g, '_');
+    const source = Array.from(core, (ch) =>
+      ch === '+' ? `(?:${charAlternatives(ch)}|-)` : ch === '/' ? `(?:${charAlternatives(ch)}|_)` : charAlternatives(ch),
+    ).join('');
+    matchers.push({
+      literals: urlSafe === core ? [core] : [core, urlSafe],
+      pattern: new RegExp(source, 'g'),
+      lead: offset > 0,
+      trail: bits % 6 !== 0,
+    });
+  }
+  if (BASE64_CACHE.size >= MAX_PATTERN_CACHE) {
+    const oldest = BASE64_CACHE.keys().next().value;
+    if (oldest !== undefined) BASE64_CACHE.delete(oldest);
+  }
+  BASE64_CACHE.set(value, matchers);
+  return matchers;
+}
+
+/**
+ * Spans of `text` holding a base64 encoding of `value` (standard or URL-safe alphabet, any byte alignment,
+ * optionally percent / JSON-escaped). Plain substring probes unless the text carries an escape character.
+ */
+function base64Spans(text: string, value: string): Base64Span[] {
+  const spans: Base64Span[] = [];
+  if (text.length < MIN_HONEY_LEN) return spans;
+  const escaped = text.includes('%') || text.includes('\\');
+  for (const { literals, pattern, lead, trail } of base64Matchers(value)) {
+    for (const literal of literals) {
+      for (let i = text.indexOf(literal); i >= 0; i = text.indexOf(literal, i + literal.length)) {
+        spans.push({ start: i, end: i + literal.length, lead, trail });
+      }
+    }
+    if (!escaped) continue;
+    pattern.lastIndex = 0;
+    for (let m = pattern.exec(text); m; m = pattern.exec(text)) spans.push({ start: m.index, end: m.index + m[0].length, lead, trail });
+  }
+  return spans;
+}
+
+/** Length of the base64 character (literal, or a percent-encoded '+' / '/' / '=') ending at / starting from `at`. */
+function base64CharBefore(text: string, at: number, min: number): number {
+  if (at - 1 >= min && /[A-Za-z0-9+/_-]/.test(text[at - 1]!)) return 1;
+  return at - 3 >= min && /^%2[bf]$/i.test(text.slice(at - 3, at)) ? 3 : 0;
+}
+
+function base64CharAfter(text: string, at: number, padding: boolean): number {
+  const ch = text[at];
+  if (ch !== undefined && (padding ? ch === '=' : /[A-Za-z0-9+/_-]/.test(ch))) return 1;
+  return (padding ? /^%3d$/i : /^%2[bf]$/i).test(text.slice(at, at + 3)) ? 3 : 0;
+}
+
+/**
+ * Replaces every base64 encoding of `value` in `text` with `mask`: the core, the neighbouring character on
+ * each side that shares bits with the value's first / last byte, and trailing padding. The rest of the run
+ * encodes other bytes (a `user:` prefix, the other half of a key pair) and is left to its own scrub.
+ */
+function scrubBase64(text: string, value: string, mask: string): string {
+  const spans = base64Spans(text, value);
+  if (spans.length === 0) return text;
+  spans.sort((a, b) => a.start - b.start);
+  let out = '';
+  let cursor = 0;
+  for (const span of spans) {
+    if (span.end <= cursor) continue;
+    let start = Math.max(span.start, cursor);
+    let end = span.end;
+    if (span.lead) start -= base64CharBefore(text, start, cursor);
+    if (span.trail) end += base64CharAfter(text, end, false);
+    for (let pad = 0; pad < 2; pad++) {
+      const len = base64CharAfter(text, end, true);
+      if (len === 0) break;
+      end += len;
+    }
+    out += text.slice(cursor, start) + mask;
+    cursor = end;
+  }
+  return out + text.slice(cursor);
+}
+
+/** True when `text` carries `value` raw, in any decodable spelling (percent, double-percent, JSON escapes) or base64-encoded. */
 export function containsHoneyValue(text: string, value: string): boolean {
   if (text.includes(value)) return true;
-  return encodedPattern(value).test(text);
+  if (encodedPattern(value).test(text)) return true;
+  return base64Spans(text, value).length > 0;
 }
 
 /**
  * Replaces every honey value in `text` (raw, canonical or non-canonical percent-encoding such as %41KIA,
- * %2f / %2F, one level of double encoding, and JSON \u00XX / \/ escapes) with its masked hint. Callers must
- * scrub BEFORE truncating, so a value straddling a cut can never survive as a partial.
+ * %2f / %2F, one level of double encoding, JSON \u00XX / \/ escapes, and base64 / base64url at any byte
+ * alignment, e.g. a logged `Basic` credential) with its masked hint. Callers must scrub BEFORE truncating, so
+ * a value straddling a cut can never survive as a partial.
  */
 export function scrubHoneyValues(text: string, values: readonly string[]): string {
   let out = text;
@@ -108,6 +231,7 @@ export function scrubHoneyValues(text: string, values: readonly string[]): strin
     const mask = maskHoneyValue(v);
     if (out.includes(v)) out = out.split(v).join(mask);
     out = out.replace(encodedPattern(v), mask);
+    out = scrubBase64(out, v, mask);
   }
   return out;
 }

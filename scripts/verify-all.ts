@@ -54,6 +54,8 @@ try {
     'tests/v1-3-durable-state.test.ts',
     'tests/v1-3-real-client-interop.test.ts',
     'tests/v1-3-siem-e2e.test.ts',
+    'tests/fable-comprehensive-suite.test.ts',
+    'tests/fable-install-setup.test.ts',
   ]);
 
   runStep('CLI Init (Non-Interactive)', 'node', [

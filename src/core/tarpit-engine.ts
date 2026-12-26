@@ -972,14 +972,28 @@ export class TarpitEngine {
     const windows = this.verifyWindows(nowMs);
     let saToken = false;
     let authenticated = false;
+    let k8sReplayed = replayed;
     if (bearer) {
       // Replay detection honours older windows too; the lure itself authenticates current + previous only
       saToken = this.isK8sSaToken(bearer, nowMs, windows);
       authenticated =
         saToken ||
         this.honey.values.includes(bearer) ||
-        replayed.some((c) => c.value === bearer && c.type !== 'jwt_jti' && c.type !== 'k8s_sa_token') ||
-        (isOurEs256JwtShape(bearer) && (await verifyOidcJwt(seed, windows, bearer)));
+        replayed.some((c) => c.value === bearer && c.type !== 'jwt_jti' && c.type !== 'k8s_sa_token');
+      if (!authenticated && isOurEs256JwtShape(bearer) && (await verifyOidcJwt(seed, windows, bearer))) {
+        authenticated = true;
+        // A login token this isolate never issued (and KV does not know): its verified signature proves it is
+        // ours, so it is reported as a replay here exactly as on the issuing isolate and on every other lure
+        const artifact: CanaryArtifact = {
+          type: 'jwt_token',
+          value: bearer,
+          issuedToIp: 'unknown',
+          issuedPath: 'stateless:oidc-es256',
+          issuedAt: new Date(nowMs).toISOString(),
+        };
+        this.canaryRegistry.register(artifact);
+        k8sReplayed = [...replayed, artifact];
+      }
     }
     const pool = authenticated ? await getWindowAkiaPool(seed, match.windowId).catch(() => []) : [];
     const res = buildK8sLureResponse({
@@ -994,6 +1008,7 @@ export class TarpitEngine {
     });
     return this.serveDirect({
       ...base,
+      replayed: k8sReplayed,
       category: 'k8s_api',
       status: res.status,
       contentType: res.contentType,

@@ -481,13 +481,19 @@ const IOC_SEVERITIES: readonly AlertSeverity[] = ['medium', 'high', 'critical'];
 /**
  * Parses the IOC feed query (?min_severity=, ?canary_only=, ?ttl_sec=). Fails closed: this feed is meant for
  * automated blocking, so any present-but-unrecognised value is an error (400), never a silently wider feed.
- * Absent params take their defaults (min_severity=medium, canary_only=false, no ttl).
+ * Absent params take their defaults (min_severity=medium, canary_only=false, no ttl); a filter given more than
+ * once is an error too.
  *   min_severity: medium | high | critical (case-insensitive)
  *   canary_only:  true | false | 1 | 0 (case-insensitive)
  *   ttl_sec:      integer 1..MAX_IOC_TTL_SEC
  */
 export function parseIocQuery(params: URLSearchParams): IocQueryResult {
   const invalid = (message: string): IocQueryResult => ({ ok: false, error: 'invalid_query_param', message });
+
+  // A repeated filter is ambiguous (only the first value would be read, the rest silently ignored): reject it
+  for (const name of ['min_severity', 'canary_only', 'ttl_sec']) {
+    if (params.getAll(name).length > 1) return invalid(`${name} must be given at most once`);
+  }
 
   let minSeverity: AlertSeverity = 'medium';
   const rawSev = params.get('min_severity');

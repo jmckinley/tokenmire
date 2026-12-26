@@ -23,6 +23,20 @@ const server = createTarpitServer(config, {
   },
 });
 
+// Without a handler Node (as PID 1 in the Docker image) ignores SIGTERM, so `docker stop` waits out its
+// grace period and SIGKILLs. Trapped clients get no grace: their slow-drip streams are cut at once.
+let shuttingDown = false;
+function shutdown(signal: string): void {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[tokenmire] ${signal} received, shutting down`);
+  server.close(() => process.exit(0));
+  server.closeAllConnections();
+  setTimeout(() => process.exit(0), 3000).unref();
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+
 server.listen(port, () => {
   console.log(`[tokenmire] listening on http://localhost:${port}`);
   console.log(`[tokenmire] active decoys: ${catalog.decoys.length} (window=${catalog.windowId}, robots=${catalog.robotsPaths.length})`);
