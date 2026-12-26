@@ -1485,7 +1485,7 @@ describe('5b. Deployment config integrity', () => {
         assert.deepEqual(Object.keys((pkg[field] as object | undefined) ?? {}), [], `${field} must be empty`);
       }
       assert.equal(pkg.type, 'module');
-      assert.equal(pkg.version, '1.3.0');
+      assert.equal(pkg.version, '1.3.1');
     });
 
     it('every source import is a node: builtin or a relative .ts file that exists (so no install step can be needed)', () => {

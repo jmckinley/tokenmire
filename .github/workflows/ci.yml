@@ -34,7 +34,7 @@ jobs:
         with:
           node-version: "24"
       - name: Install wrangler (not saved to package.json)
-        run: npm install --no-save --no-package-lock wrangler@4
+        run: npm install --no-save --no-package-lock wrangler@4.78.0
       - name: Live workerd end-to-end verification (wrangler dev --local, SQLite Durable Object, KV)
         run: npm run verify:workerd
 

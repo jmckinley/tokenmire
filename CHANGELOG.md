@@ -2,6 +2,23 @@
 
 All notable changes to **TokenMire** are documented in this file.
 
+## [1.3.1] - 2026-12-26
+
+### Added
+- **Expanded verification harness (707 tests, 98.9% line coverage):** added three independent QA suites (`tests/fable-comprehensive-suite.test.ts`, `tests/fable-install-setup.test.ts`, and `tests/fable-chaos-and-soak.test.ts`) covering full kill-chain flows, 38 forged JWT variants, honey-credential scrubbing across encodings, CLI/setup/Express/deployment configs, mid-stream TCP socket resets, 4,200-IP LRU memory bounds, 24-hour window rollover, and 1,781 parser fuzz inputs.
+- **Real Docker container smoke job in CI (`docker-smoke`):** builds `Dockerfile`, verifies live `/robots.txt`, stealth `/_tarpit/dashboard` (`404`), and Bearer `/_tarpit/api/stats` (`200`), and asserts clean `docker stop` exit code `0`.
+- **Product overview deck and 5-attack demo videos:** added the 8-slide [TokenMire-Overview-Deck.pdf](./docs/TokenMire-Overview-Deck.pdf) and uploaded the 1080p `TokenMire-Overview-and-Demo.mp4` (7m 12s) and `TokenMire-Live-Demo.mp4` walkthroughs to GitHub Releases.
+
+### Fixed
+- **Base64 honey-credential scrubbing (`src/core/honey-credentials.ts`):** base64 and base64url spellings of BYO honey credentials are now detected and scrubbed at all three byte alignments (including percent-encoded forms) across stats, pull feeds, SIEM push, and webhooks.
+- **Cross-isolate Kubernetes JWT attribution (`src/core/tarpit-engine.ts`):** login JWTs replayed against the Kubernetes lure from a different isolate now record `jwt_token` canary replays consistently.
+- **Repeated IOC query parameters (`src/core/siem.ts`):** duplicate `min_severity`, `canary_only`, or `ttl_sec` query parameters now fail closed with `400` instead of silently using the first value.
+- **Client IP attribution on >16 KB POST bodies & abort log spam (`src/adapters/node.ts`):** captures `socket.remoteAddress` before reading the request body so oversized POSTs keep their real IP, and stops logging benign client mid-body resets.
+- **CLI setup & alert hardening (`src/cli.ts`):** `init` now refuses to overwrite an existing `.env` with a live seed unless `--force` is passed, sanitizes newlines in free-text flags, quotes values containing `#`, and makes `test-alert --send` exit `1` on HTTP errors or unreachable webhooks.
+- **Graceful Docker PID-1 shutdown (`src/server.ts`):** added `SIGTERM`/`SIGINT` handlers so `docker stop` exits `0` promptly instead of waiting for `SIGKILL`.
+- **S3 lure parity (`src/core/s3-lure.ts`, `src/core/s3-listing.ts`):** SigV4 header parsing now rejects duplicate or unknown fields, and `max-keys=0` returns zero `<Contents>` entries like AWS S3.
+- **CI determinism (`.github/workflows/ci.yml`, `scripts/verify-workerd.ts`):** pinned `wrangler@4.78.0` and tightened `verify-workerd` to poll specifically for the honey replay event and assert zero raw/percent-encoded/base64 leaks across stats, STIX, and IOC feeds.
+
 ## [1.3.0] - 2026-12-25
 
 ### Added

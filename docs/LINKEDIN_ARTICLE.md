@@ -49,7 +49,8 @@ Code, 1-click Cloudflare deploy, and a short walkthrough deck are all up on GitH
 
 GitHub: https://github.com/jmckinley/tokenmire
 Overview: https://jmckinley.github.io/tokenmire/
-Deck (PDF): https://github.com/jmckinley/tokenmire/releases/latest/download/TokenMire-Deck.pdf
+Overview Deck (PDF): https://github.com/jmckinley/tokenmire/releases/latest/download/TokenMire-Overview-Deck.pdf
+Live Demo Video (1080p): https://github.com/jmckinley/tokenmire/releases/latest/download/TokenMire-Overview-and-Demo.mp4
 
 If you are sitting on a security team or doing red-team work right now, I want to hear what you are actually seeing in your logs this quarter, and what tells would tip you off that you just walked into a tarpit.
 
