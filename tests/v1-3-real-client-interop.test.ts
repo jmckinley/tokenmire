@@ -142,7 +142,11 @@ describe('v1.3 Phase 3: S3 Range parsing and listing options (unit)', () => {
     assert.deepEqual(keys(one), ['a/1.txt']);
     assert.match(one, /<MaxKeys>1<\/MaxKeys><Delimiter><\/Delimiter><IsTruncated>true<\/IsTruncated><NextMarker>a\/1\.txt<\/NextMarker>/);
     assert.deepEqual(keys(await list('?max-keys=2&marker=a/1.txt')), ['a/2.txt', 'b/x/3.txt']);
-    assert.match(await list('?max-keys=0'), /<MaxKeys>1<\/MaxKeys>/, 'clamped up to 1');
+    const zero = await list('?max-keys=0');
+    assert.match(zero, /<MaxKeys>0<\/MaxKeys>/, 'max-keys=0 is honoured like real S3');
+    assert.deepEqual(keys(zero), []);
+    assert.match(zero, /<IsTruncated>false<\/IsTruncated>/);
+    assert.match(await list('?max-keys=-3'), /<MaxKeys>1<\/MaxKeys>/, 'negative is clamped up to 1');
     assert.match(await list('?max-keys=999999'), /<MaxKeys>1000<\/MaxKeys>/, 'clamped down to 1000');
     assert.match(await list('?max-keys=junk'), /<MaxKeys>1000<\/MaxKeys>/);
 

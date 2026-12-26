@@ -96,6 +96,8 @@ interface ParsedAuthorization {
   signature: string;
 }
 
+const AUTH_FIELDS: ReadonlySet<string> = new Set(['Credential', 'SignedHeaders', 'Signature']);
+
 /** Parses `AWS4-HMAC-SHA256 Credential=..., SignedHeaders=..., Signature=...` strictly; null when malformed. */
 function parseAuthorization(header: string): ParsedAuthorization | null {
   if (header.length > MAX_AUTH_HEADER_LEN) return null;
@@ -105,7 +107,11 @@ function parseAuthorization(header: string): ParsedAuthorization | null {
   for (const part of m[1]!.split(',')) {
     const eq = part.indexOf('=');
     if (eq <= 0) return null;
-    fields.set(part.slice(0, eq).trim(), part.slice(eq + 1).trim());
+    const name = part.slice(0, eq).trim();
+    // Exactly the three SigV4 fields, each once (as MinIO and S3 require): a repeated or unknown field is
+    // malformed, never "last one wins"
+    if (fields.has(name) || !AUTH_FIELDS.has(name)) return null;
+    fields.set(name, part.slice(eq + 1).trim());
   }
   const credential = fields.get('Credential')?.split('/');
   const signedHeaders = fields.get('SignedHeaders');

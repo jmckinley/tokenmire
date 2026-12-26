@@ -1581,14 +1581,17 @@ describe('Fable 3c: S3 SigV4 and listing boundary abuse', () => {
       const res = await signedGet(`${bucketPath}?max-keys=${encodeURIComponent(maxKeys)}`);
       assert.equal(res.status, 200, `max-keys=${maxKeys}`);
       const reported = Number(res.text.match(/<MaxKeys>(\d+)<\/MaxKeys>/)?.[1]);
-      assert.ok(reported >= 1 && reported <= 1000, `max-keys=${maxKeys} is clamped into 1..1000 (got ${reported})`);
+      assert.ok(reported >= 0 && reported <= 1000, `max-keys=${maxKeys} is clamped into 0..1000 (got ${reported})`);
+      assert.equal(reported === 0, maxKeys === '0', 'only an explicit 0 yields an empty page');
       const returned = (res.text.match(/<Contents>/g) ?? []).length;
       assert.ok(returned <= reported);
       assert.equal(/<IsTruncated>(true|false)<\/IsTruncated>/.test(res.text), true);
     }
     const zero = await signedGet(`${bucketPath}?max-keys=0`);
-    assert.equal((zero.text.match(/<Contents>/g) ?? []).length, 1, 'max-keys=0 is served as a one-key page');
-    assert.match(zero.text, /<IsTruncated>true<\/IsTruncated><NextMarker>[^<]+<\/NextMarker>/);
+    assert.equal((zero.text.match(/<Contents>/g) ?? []).length, 0, 'max-keys=0 lists nothing, exactly like real S3');
+    assert.match(zero.text, /<MaxKeys>0<\/MaxKeys>/);
+    assert.match(zero.text, /<IsTruncated>false<\/IsTruncated>/);
+    assert.equal(/<NextMarker>|<NextContinuationToken>/.test(zero.text), false, 'and offers no continuation');
 
     // Full pagination with max-keys=1 walks every key exactly once, v1 (marker) and v2 (continuation-token)
     for (const v2 of [false, true]) {

@@ -32,15 +32,19 @@ function base64Decode(text: string): string {
   }
 }
 
-/** `max-keys` clamped to 1..1000 (absent or unparsable: 1000, like S3's default page size). */
+/**
+ * `max-keys` clamped to 0..1000 (absent or unparsable: 1000, like S3's default page size). An explicit 0 is
+ * honoured as S3 does (an empty, non-truncated page); negative values are clamped up to 1.
+ */
 function maxKeysOf(url: URL): number {
   const raw = Number.parseInt(url.searchParams.get('max-keys') ?? '', 10);
-  return Number.isFinite(raw) ? Math.min(MAX_KEYS_LIMIT, Math.max(1, raw)) : MAX_KEYS_LIMIT;
+  if (!Number.isFinite(raw)) return MAX_KEYS_LIMIT;
+  return raw === 0 ? 0 : Math.min(MAX_KEYS_LIMIT, Math.max(1, raw));
 }
 
 /**
  * ListObjects (v1) / ListObjectsV2 body. Supports prefix, delimiter (rolled up into CommonPrefixes), max-keys
- * (1..1000) and pagination via marker (v1) or continuation-token / start-after (v2), so paginating clients
+ * (0..1000) and pagination via marker (v1) or continuation-token / start-after (v2), so paginating clients
  * (aws s3 ls, boto3 paginators, rclone) walk the bucket exactly as they would a real one.
  */
 export function listBucketXml(bucket: string, objects: readonly S3LureObject[], url: URL): string {
@@ -71,7 +75,8 @@ export function listBucketXml(bucket: string, objects: readonly S3LureObject[], 
   }
   const remaining = after ? entries.filter((e) => e.key > after) : entries;
   const page = remaining.slice(0, maxKeys);
-  const truncated = remaining.length > page.length;
+  // max-keys=0 is S3's "probe" form: no entries, IsTruncated false and no continuation marker / token
+  const truncated = maxKeys > 0 && remaining.length > page.length;
   const last = page.at(-1)?.key ?? '';
 
   const owner = `<Owner><ID>${MINIO_OWNER_ID}</ID><DisplayName>minio</DisplayName></Owner>`;

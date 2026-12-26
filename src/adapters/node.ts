@@ -41,6 +41,16 @@ async function readLimitedNodeBody(req: http.IncomingMessage, maxBytes: number):
   return chunks.length > 0 ? Buffer.concat(chunks) : Buffer.alloc(0);
 }
 
+/**
+ * True when the failure is just the client going away mid-request (TCP reset / abort while its body was still
+ * being read). Expected on a tarpit, and attacker-triggerable at will, so it is never logged as an error.
+ */
+function isClientAbort(req: http.IncomingMessage, err: unknown): boolean {
+  if (req.destroyed && !req.complete) return true;
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === 'ECONNRESET' || code === 'ERR_STREAM_PREMATURE_CLOSE';
+}
+
 const FORBIDDEN_FETCH_METHODS = new Set(['TRACE', 'TRACK', 'CONNECT']);
 
 function nodeHeadersToWebHeaders(req: http.IncomingMessage): Headers {
@@ -164,6 +174,10 @@ export function createTarpitMiddleware(
   ): Promise<void> => {
     const url = safeParseNodeUrl(req, config.trustedProxy !== 'none');
     const method = (req.method ?? 'GET').toUpperCase();
+    // Captured before anything is awaited: once the bounded body read stops early (a body over the cap) Node
+    // tears the request stream down and socket.remoteAddress reads back undefined, which would file the hit
+    // under ip "unknown" and let an oversized POST dodge attribution, the IOC feed and the per-IP limits
+    const remoteAddress = req.socket?.remoteAddress;
 
     // Reject Fetch-forbidden methods cleanly before constructing a Web Request
     if (FORBIDDEN_FETCH_METHODS.has(method)) {
@@ -192,7 +206,7 @@ export function createTarpitMiddleware(
         try {
           const probeReq = new Request(url.toString(), { method: 'GET', headers: nodeHeadersToWebHeaders(req) });
           await engine.inspectRealRouteReplay(probeReq, url, method, {
-            remoteAddress: req.socket?.remoteAddress,
+            remoteAddress,
           });
         } catch {
           // Never interfere with a real route if probe fails
@@ -220,7 +234,7 @@ export function createTarpitMiddleware(
     try {
       const webReq = await nodeReqToWebRequest(req, url, ac.signal);
       const result = await engine.handle(webReq, {
-        remoteAddress: req.socket?.remoteAddress,
+        remoteAddress,
       });
 
       if (result.matched && result.response) {
@@ -239,6 +253,11 @@ export function createTarpitMiddleware(
       applyMirrorHeadersNode(res, config.mirrorHeaders);
       res.end('Not Found');
     } catch (err) {
+      // A client that reset the connection mid-body has nobody left to answer and nothing worth logging
+      if (isClientAbort(req, err)) {
+        if (!res.destroyed && !res.writableEnded) res.destroy();
+        return;
+      }
       // Never leak an unhandled promise rejection into Express/Connect middleware hosts
       if (!res.headersSent) {
         if (next) {

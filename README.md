@@ -100,8 +100,8 @@ npm run doctor                                   # Preflight config validator (p
 node src/cli.ts doctor --compare https://your-origin.example/   # Diff origin vs decoy response headers
 node src/cli.ts mint-canary --type mcp --label ci-laptop --origin https://your-origin.example > .mcp.json
 npm run dev                                      # Start local server (auto-loads .env)
-npm run verify                                   # Full harness: 678 tests, 90% V8 coverage gate (currently 98.9%), CLI init/doctor
-npm run test:coverage                            # Run the 678 tests with V8 coverage thresholds
+npm run verify                                   # Full harness: 707 tests, 90% V8 coverage gate (currently 98.9%), CLI init/doctor
+npm run test:coverage                            # Run the 707 tests with V8 coverage thresholds
 npm run verify:workerd                           # Run the Cloudflare adapter on real workerd (wrangler dev --local) and test it end to end
 node src/cli.ts paths --seed <seed> --org acme   # Preview polymorphic decoy catalog
 node src/cli.ts test-alert --format slack        # Preview or send a test alert (--webhook <url> --send)

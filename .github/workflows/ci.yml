@@ -37,3 +37,29 @@ jobs:
         run: npm install --no-save --no-package-lock wrangler@4
       - name: Live workerd end-to-end verification (wrangler dev --local, SQLite Durable Object, KV)
         run: npm run verify:workerd
+
+  docker-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Docker image and verify live container + clean SIGTERM shutdown
+        run: |
+          docker build -t tokenmire-ci:test .
+          CID=$(docker run -d -p 18787:8787 \
+            -e TARPIT_SEED=ci-docker-smoke-seed-32chars-min000 \
+            -e DASHBOARD_TOKEN=ci-docker-dash-token-32chars-min0 \
+            -e TARPIT_MODE=stealth \
+            tokenmire-ci:test)
+          trap 'docker rm -f "$CID" >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:18787/robots.txt >/dev/null; then break; fi
+            sleep 0.25
+          done
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18787/robots.txt)" = "200"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18787/_tarpit/dashboard)" = "404"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer ci-docker-dash-token-32chars-min0' http://127.0.0.1:18787/_tarpit/api/stats)" = "200"
+          docker stop -t 5 "$CID"
+          EXIT_CODE=$(docker inspect -f '{{.State.ExitCode}}' "$CID")
+          echo "Container exited with code: $EXIT_CODE"
+          test "$EXIT_CODE" = "0"

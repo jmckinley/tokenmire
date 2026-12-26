@@ -70,6 +70,33 @@ function expect(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(msg);
 }
 
+const HONEY_VALUES: readonly string[] = [VARS.HONEY_AWS_ACCESS_KEY_ID!, VARS.HONEY_AWS_SECRET_ACCESS_KEY!];
+
+/**
+ * Every spelling of a honey value a feed reader could turn back into it: raw, percent-encoded, and the
+ * alignment-independent base64 core for each of the three byte offsets the value can have inside a larger
+ * encoded string (standard and URL-safe alphabets). Derived independently of the scrubber under test.
+ */
+function honeySpellings(value: string): string[] {
+  const out = new Set<string>([value, encodeURIComponent(value)]);
+  const len = Buffer.byteLength(value);
+  for (let offset = 0; offset < 3; offset++) {
+    const encoded = Buffer.concat([Buffer.alloc(offset, 0x5a), Buffer.from(value)]).toString('base64').replace(/=+$/, '');
+    const core = encoded.slice(Math.ceil((offset * 8) / 6), Math.floor(((offset + len) * 8) / 6));
+    out.add(core);
+    out.add(core.replace(/\+/g, '-').replace(/\//g, '_'));
+  }
+  return [...out];
+}
+
+function expectNoHoney(text: string, where: string): void {
+  for (const value of HONEY_VALUES) {
+    for (const spelling of honeySpellings(value)) {
+      expect(!text.includes(spelling), `BYO honey value leaked into ${where} (${spelling === value ? 'raw' : 'encoded'} spelling)`);
+    }
+  }
+}
+
 async function check(name: string, fn: () => Promise<void>): Promise<void> {
   const t0 = Date.now();
   try {
@@ -404,33 +431,43 @@ async function runSuite(origin: string, tmp: string): Promise<void> {
     expect(bad.status === 404, `forged planted status ${bad.status}`);
   });
 
-  // A BYO honey replay: it must count as a hit but never surface raw in global state
-  await req(origin, `${catalog.decoys.find((d) => d.category === 'env_config')!.path}?k=${VARS.HONEY_AWS_ACCESS_KEY_ID}`, {
-    headers: { 'x-api-key': VARS.HONEY_AWS_SECRET_ACCESS_KEY! },
+  // A BYO honey replay: it must count as a hit but never surface in global state, neither raw nor base64-encoded
+  // (the query string and user agent are logged slots, so both spellings are offered to the telemetry path)
+  const honeyPairB64 = Buffer.from(`${VARS.HONEY_AWS_ACCESS_KEY_ID}:${VARS.HONEY_AWS_SECRET_ACCESS_KEY}`).toString('base64');
+  await req(origin, `${catalog.decoys.find((d) => d.category === 'env_config')!.path}?k=${VARS.HONEY_AWS_ACCESS_KEY_ID}&enc=${encodeURIComponent(honeyPairB64)}`, {
+    headers: { 'x-api-key': VARS.HONEY_AWS_SECRET_ACCESS_KEY!, 'user-agent': `aws-cli/2.17 creds/${honeyPairB64}` },
   });
 
-  await check('SQLite TokenMireStateDO: global stats, STIX attack-patterns, IOC filters', async () => {
-    // DO pushes ride waitUntil: allow them a moment to land
+  await check('SQLite TokenMireStateDO: global stats, STIX attack-patterns, IOC filters, zero honey leaks', async () => {
+    // DO pushes ride waitUntil, so poll until THIS event (the BYO honey replay) is in the global state. Earlier
+    // checks already pushed the hit counters past any threshold: a totals-based wait would pass before the
+    // honey event had landed and the leak assertions below would then inspect a feed that cannot contain it.
+    type StatsBody = { totals: { totalHits: number }; recentEvents: Array<{ canaryReplays?: Array<{ type: string; value: string }> }> };
+    const honeyEventOf = (body: StatsBody) => body.recentEvents.find((e) => e.canaryReplays?.some((c) => c.type === 'byo_honey_key'));
     let stats: Res | undefined;
-    let totals = { totalHits: 0 };
+    let body: StatsBody | undefined;
     const deadline = Date.now() + 15_000;
     while (Date.now() < deadline) {
-      stats = await req(origin, '/_tarpit/api/stats', { headers: admin });
+      stats = await req(origin, '/_tarpit/api/stats?limit=1000', { headers: admin });
       if (stats.status === 200 && stats.headers.get('x-tokenmire-state') === 'global') {
-        totals = json<{ totals: { totalHits: number } }>(stats).totals;
-        if (totals.totalHits >= 10 && stats.text.includes('canary:replayed:byo_honey_key')) break;
+        body = json<StatsBody>(stats);
+        if (honeyEventOf(body)) break;
       }
-      await new Promise((r) => setTimeout(r, 500));
+      await new Promise((r) => setTimeout(r, 250));
     }
     expect(stats && stats.status === 200, `stats status ${stats?.status}`);
     expect(stats.headers.get('x-tokenmire-state') === 'global', `X-TokenMire-State ${stats.headers.get('x-tokenmire-state')}`);
-    expect(totals.totalHits >= 10, `totals.totalHits ${totals.totalHits} >= 10`);
-    expect(stats.text.includes('canary:replayed:byo_honey_key'), 'BYO honey replay landed in Durable Object');
-    for (const v of [VARS.HONEY_AWS_ACCESS_KEY_ID!, VARS.HONEY_AWS_SECRET_ACCESS_KEY!]) expect(!stats.text.includes(v), 'raw BYO honey value in global stats');
+    const honeyEvent = body ? honeyEventOf(body) : undefined;
+    expect(honeyEvent, 'BYO honey replay event never reached the Durable Object');
+    expect(body!.totals.totalHits >= 1, `totals.totalHits ${body!.totals.totalHits} >= 1`);
+    expect(stats.text.includes('canary:replayed:byo_honey_key'), 'BYO honey replay indicator in global stats');
+    const reported = honeyEvent.canaryReplays!.filter((c) => c.type === 'byo_honey_key').map((c) => c.value);
+    expect(reported.length > 0 && reported.every((v) => v.includes('*') && !HONEY_VALUES.includes(v)), 'BYO honey replays carry a masked hint only');
+    expectNoHoney(stats.text, 'global stats');
 
     const stix = await req(origin, '/_tarpit/siem/stix', { headers: admin });
     expect(stix.status === 200, `stix status ${stix.status}`);
-    for (const v of [VARS.HONEY_AWS_ACCESS_KEY_ID!, VARS.HONEY_AWS_SECRET_ACCESS_KEY!]) expect(!stix.text.includes(v), 'raw BYO honey value in STIX');
+    expectNoHoney(stix.text, 'STIX');
     const bundle = json<{ type: string; objects: Array<{ type: string; external_references?: Array<{ source_name: string; external_id: string }> }> }>(stix);
     const aps = bundle.objects.filter((o) => o.type === 'attack-pattern');
     expect(bundle.type === 'bundle' && aps.length > 0, 'bundle with attack-patterns');
@@ -439,7 +476,10 @@ async function runSuite(origin: string, tmp: string): Promise<void> {
 
     const ioc = await req(origin, '/_tarpit/siem/ioc?min_severity=critical', { headers: admin });
     expect(ioc.status === 200, `ioc critical status ${ioc.status}`);
-    for (const v of [VARS.HONEY_AWS_ACCESS_KEY_ID!, VARS.HONEY_AWS_SECRET_ACCESS_KEY!]) expect(!ioc.text.includes(v), 'raw BYO honey value in IOC');
+    expectNoHoney(ioc.text, 'IOC (critical)');
+    const iocAll = await req(origin, '/_tarpit/siem/ioc', { headers: admin });
+    expect(iocAll.status === 200, `ioc status ${iocAll.status}`);
+    expectNoHoney(iocAll.text, 'IOC');
     const bogus = await req(origin, '/_tarpit/siem/ioc?min_severity=bogus', { headers: admin });
     expect(bogus.status === 400, `ioc bogus status ${bogus.status}`);
   });
