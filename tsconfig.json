@@ -10,7 +10,7 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
     "types": ["node"],
-    "lib": ["ES2023", "WebWorker"]
+    "lib": ["ES2023", "WebWorker", "WebWorker.Iterable"]
   },
   "include": ["src/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts"]
 }
