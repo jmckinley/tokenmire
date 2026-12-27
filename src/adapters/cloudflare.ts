@@ -169,6 +169,15 @@ function withStateScope(res: Response, scope: 'global' | 'local'): Response {
   return out;
 }
 
+/** The plain 404 every unknown route gets (mirror headers applied). */
+function notFoundResponse(config: TarpitConfig): Response {
+  const headers = new Headers({ 'content-type': 'text/plain; charset=utf-8' });
+  if (config.mirrorHeaders) {
+    for (const [k, v] of Object.entries(config.mirrorHeaders)) headers.set(k, v);
+  }
+  return new Response('Not Found', { status: 404, headers });
+}
+
 export interface CloudflareWorker {
   fetch(request: Request, env: CloudflareEnv, ctx: ExecutionContext, fetchFn?: typeof fetch): Promise<Response>;
 }
@@ -244,9 +253,19 @@ export function createCloudflareWorker(): CloudflareWorker {
         return new Response(request.method === 'HEAD' ? null : merged, { status: 200, headers });
       }
 
-      const result = await engine.handle(request, {
-        waitUntil: (p) => ctx.waitUntil(p),
-      });
+      // Fail-open: the engine sits in front of the real site, so an unexpected engine error must never turn
+      // into a Worker exception page for an ordinary visitor. The request then goes on exactly as a miss would
+      // (proxied upstream, or the plain 404), unless its body was already consumed and cannot be replayed.
+      let result: Awaited<ReturnType<TarpitEngine['handle']>>;
+      try {
+        result = await engine.handle(request, {
+          waitUntil: (p) => ctx.waitUntil(p),
+        });
+      } catch (err) {
+        console.error('[tokenmire] engine error:', err instanceof Error ? err.message : 'unknown');
+        result = { matched: false };
+        if (request.bodyUsed) return notFoundResponse(config);
+      }
 
       if (result.matched && result.response) {
         return globalStateRequest ? withStateScope(result.response, 'local') : result.response;
@@ -272,13 +291,7 @@ export function createCloudflareWorker(): CloudflareWorker {
         );
       }
 
-      const notFoundHeaders = new Headers({ 'content-type': 'text/plain; charset=utf-8' });
-      if (config.mirrorHeaders) {
-        for (const [k, v] of Object.entries(config.mirrorHeaders)) {
-          notFoundHeaders.set(k, v);
-        }
-      }
-      return new Response('Not Found', { status: 404, headers: notFoundHeaders });
+      return notFoundResponse(config);
     },
   };
 }

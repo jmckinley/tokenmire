@@ -156,6 +156,30 @@ const MAX_ES256_VERIFICATIONS = 16;
 /** Upper bound on a matched HEAD TTFB sleep so a huge baseTtfbMs cannot pin a body-less request open. */
 const MAX_HEAD_TTFB_MS = 10_000;
 
+/**
+ * Replays listed per event (the TARPIT_DO ingest keeps the same number). Scoring, severity and the session's
+ * replay counter still use the full count; the cap only keeps one event from growing with the request, so a
+ * body stuffed with hundreds of harvested canaries cannot push it past the 32 KB global-ingest limit.
+ */
+export const MAX_EVENT_CANARY_REPLAYS = 16;
+/** Longest HTTP method recorded (the TARPIT_DO ingest bound): workerd accepts arbitrary method tokens. */
+const MAX_EVENT_METHOD_LEN = 16;
+
+function eventMethod(upperMethod: string): string {
+  return upperMethod.slice(0, MAX_EVENT_METHOD_LEN);
+}
+
+/** Event view of the replayed canaries: structured, high-value credentials first, then bulk AKIA ids. */
+function eventCanaryReplays(replayed: readonly CanaryArtifact[]): TarpitEvent['canaryReplays'] {
+  const ordered =
+    replayed.length > MAX_EVENT_CANARY_REPLAYS
+      ? [...replayed.filter((c) => c.type !== 'aws_access_key'), ...replayed.filter((c) => c.type === 'aws_access_key')]
+      : replayed;
+  return ordered
+    .slice(0, MAX_EVENT_CANARY_REPLAYS)
+    .map((c) => ({ type: c.type, value: c.value, originallyIssuedToIp: c.issuedToIp }));
+}
+
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
 
@@ -794,7 +818,7 @@ export class TarpitEngine {
     const event = this.finalizeEvent({
       timestamp: nowIso,
       ip,
-      method: upperMethod,
+      method: eventMethod(upperMethod),
       path: this.clip(url.pathname, 512),
       query: this.clip(redactQuery(url), 1024),
       category: params.category,
@@ -804,7 +828,7 @@ export class TarpitEngine {
       aiAgentScore,
       interRequestMs: cadence.interRequestMs,
       burstCount2s: cadence.burstCount2s,
-      canaryReplays: replayed.map((c) => ({ type: c.type, value: c.value, originallyIssuedToIp: c.issuedToIp })),
+      canaryReplays: eventCanaryReplays(replayed),
       fingerprint: hasFingerprint ? fingerprint : undefined,
       estimatedBytesServed: served,
       estimatedTokensBurned: 0,
@@ -1130,7 +1154,7 @@ export class TarpitEngine {
     const event = this.finalizeEvent({
       timestamp: nowIso,
       ip,
-      method: upperMethod,
+      method: eventMethod(upperMethod),
       path: this.clip(url.pathname, 512),
       query: this.clip(redactQuery(url), 1024),
       category: 'labyrinth_hop',
@@ -1140,11 +1164,7 @@ export class TarpitEngine {
       aiAgentScore,
       interRequestMs: cadence.interRequestMs,
       burstCount2s: cadence.burstCount2s,
-      canaryReplays: realRouteCanaries.map((c) => ({
-        type: c.type,
-        value: c.value,
-        originallyIssuedToIp: c.issuedToIp,
-      })),
+      canaryReplays: eventCanaryReplays(realRouteCanaries),
       fingerprint: hasFingerprint ? fingerprint : undefined,
       estimatedBytesServed: 0,
       estimatedTokensBurned: 0,
@@ -1287,7 +1307,9 @@ export class TarpitEngine {
       (hit.decoy.template === 'ssh-private-key' || hit.decoy.template === 'tls-private-key')
     ) {
       const keyCacheId = `${this.config.seed}:w${hit.catalog.windowId}:e${matchedEpoch}:${hit.decoy.path}`;
-      const realKeys = await getOrGenerateWindowKeys(keyCacheId, `deploy@${requestHost.replace(/:\d+$/, '')}`);
+      // The key is cached per path and served to every later client, so its comment must not come from the
+      // request: a Host header would let the first visitor write text into everyone else's copy
+      const realKeys = await getOrGenerateWindowKeys(keyCacheId, `deploy@${this.orgSlug()}`);
       if (realKeys) {
         realTlsPem = realKeys.tlsPem;
         realSshPem = realKeys.sshPem;
@@ -1589,7 +1611,7 @@ export class TarpitEngine {
       const event = this.finalizeEvent({
         timestamp: nowIso,
         ip,
-        method: upperMethod,
+        method: eventMethod(upperMethod),
         path: this.clip(url.pathname, 512),
         query: this.clip(REDACT_QUERY_CATEGORIES.has(hit.decoy.category) ? redactQuery(url) : url.search, 1024),
         category: hit.decoy.category,
@@ -1599,11 +1621,7 @@ export class TarpitEngine {
         aiAgentScore,
         interRequestMs: cadence.interRequestMs,
         burstCount2s: cadence.burstCount2s,
-        canaryReplays: replayedCanaries.map((c) => ({
-          type: c.type,
-          value: c.value,
-          originallyIssuedToIp: c.issuedToIp,
-        })),
+        canaryReplays: eventCanaryReplays(replayedCanaries),
         fingerprint: hasFingerprint ? fingerprint : undefined,
         estimatedBytesServed: transmittedBytes,
         estimatedTokensBurned: estTokens,

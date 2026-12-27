@@ -279,6 +279,82 @@ function restoreSession(v: unknown): SessionSummary | null {
   return ev && ev.ip !== 'unknown' ? ev.session : null;
 }
 
+const INGEST_ENCODER = new TextEncoder();
+
+function fitsIngest(body: string): boolean {
+  // UTF-16 length x 3 is an upper bound on the UTF-8 size: only bodies near the cap are actually encoded
+  return body.length * 3 <= MAX_INGEST_BYTES || INGEST_ENCODER.encode(body).byteLength <= MAX_INGEST_BYTES;
+}
+
+/**
+ * Serialises an event for the TARPIT_DO ingest endpoint, guaranteed to fit MAX_INGEST_BYTES. The engine already
+ * bounds every field, so the full event normally passes untouched; anything larger (a custom producer, a future
+ * field) is slimmed in two steps instead of being rejected with 413 and silently missing from the global IOC /
+ * SIEM feeds: first the bulky optional fields go, then everything but the attribution core (who, what, when,
+ * how severe, and the session counters).
+ */
+export function serializeEventForIngest(event: TarpitEvent): string {
+  const full = JSON.stringify(event);
+  if (fitsIngest(full)) return full;
+
+  const cut = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '');
+  const list = (v: unknown, max: number): string[] =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, max).map((x) => x.slice(0, 128)) : [];
+  const { fingerprint: _sessionFingerprint, ...session } = event.session;
+  const slim: TarpitEvent = {
+    ...event,
+    path: cut(event.path, 512),
+    query: cut(event.query, 256),
+    userAgent: cut(event.userAgent, 256),
+    triggerReason: cut(event.triggerReason, 128),
+    artexIndicators: list(event.artexIndicators, 16),
+    canaryReplays: (Array.isArray(event.canaryReplays) ? event.canaryReplays : []).slice(0, 8).map((c) => ({
+      type: c.type,
+      value: cut(c.value, 256),
+      originallyIssuedToIp: cut(c.originallyIssuedToIp, 64),
+    })),
+    session: {
+      ...session,
+      clusterKey: cut(session.clusterKey, 128),
+      categoriesVisited: list(session.categoriesVisited, 16) as TarpitEvent['session']['categoriesVisited'],
+      indicators: list(session.indicators, 16),
+    },
+  };
+  delete slim.fingerprint;
+  delete slim.capturedSnippet;
+  delete slim.agentProtocol;
+  delete slim.mitreAttack;
+  delete slim.mitreEngage;
+  const slimBody = JSON.stringify(slim);
+  if (fitsIngest(slimBody)) return slimBody;
+
+  return JSON.stringify({
+    timestamp: cut(event.timestamp, 64),
+    ip: cut(event.ip, 64),
+    method: cut(event.method, 16),
+    path: cut(event.path, 256),
+    query: '',
+    category: cut(event.category, 64),
+    statusCode: event.statusCode,
+    severity: event.severity,
+    triggerReason: cut(event.triggerReason, 128),
+    aiAgentScore: event.aiAgentScore,
+    windowId: event.windowId,
+    epoch: event.epoch,
+    canaryReplays: slim.canaryReplays.map((c) => ({ ...c, value: c.value.slice(0, 64) })),
+    session: {
+      clusterKey: cut(session.clusterKey, 64),
+      firstSeen: cut(session.firstSeen, 64),
+      lastSeen: cut(session.lastSeen, 64),
+      hitCount: session.hitCount,
+      labyrinthHits: session.labyrinthHits,
+      credentialAttempts: session.credentialAttempts,
+      canaryReplays: session.canaryReplays,
+      maxAiAgentScore: session.maxAiAgentScore,
+    },
+  });
+}
+
 /**
  * Runs `run` with an AbortSignal and a deadline: on timeout the signal is aborted (so the underlying stub.fetch
  * and any body read are cancelled instead of piling up) and the returned promise rejects.
@@ -369,7 +445,8 @@ export class DurableStateClient {
           new Request(INTERNAL_INGEST_URL, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(event),
+            // Never above MAX_INGEST_BYTES: an oversized event is slimmed, not dropped by the DO's 413
+            body: serializeEventForIngest(event),
             signal,
           }),
           // Also passed directly: a Request's own signal follows ours only weakly in some runtimes (undici)

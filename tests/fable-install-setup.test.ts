@@ -1000,7 +1000,8 @@ describe('3. CLI operational commands', () => {
       received.length = 0;
       const r = await cli(['test-alert', '--seed', SEED, '--webhook', `${hook.url}/hook`, '--send'], { cwd: work });
       assert.equal(r.code, 0, r.stderr);
-      assert.match(r.stdout, new RegExp(`^Sent generic test alert to http://127\\.0\\.0\\.1:${hook.port}/hook -> HTTP 200`));
+      // The webhook path is a bearer secret: only the origin is printed (fable-v131-review, finding P2-5)
+      assert.match(r.stdout, new RegExp(`^Sent generic test alert to http://127\\.0\\.0\\.1:${hook.port}/\\*\\*\\* -> HTTP 200`));
       assert.equal(received.length, 1);
       const [req] = received;
       assert.deepEqual([req!.method, req!.url, req!.contentType], ['POST', '/hook', 'application/json']);

@@ -198,9 +198,34 @@ export class CadenceTracker {
   }
 }
 
+/** Longest fingerprint string kept (matches the TARPIT_DO ingest bound, so nothing is dropped downstream). */
+export const MAX_FINGERPRINT_FIELD = 128;
+const MAX_FINGERPRINT_COUNTRY = 16;
+const MAX_ASN = 0xffffffff;
+
+/**
+ * A fingerprint hash (JA4 / JA3 / country code): printable ASCII without whitespace, at most `max` chars.
+ * Anything else is dropped, never truncated: a cut value would be a different (forged) cluster key.
+ */
+function fingerprintToken(value: unknown, max = MAX_FINGERPRINT_FIELD): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const t = value.trim();
+  return t.length > 0 && t.length <= max && /^[\x21-\x7e]+$/.test(t) ? t : undefined;
+}
+
+/** Free-text fingerprint label (AS organisation): control characters removed, whitespace collapsed, bounded. */
+function fingerprintLabel(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const t = value.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_FINGERPRINT_FIELD).trim();
+  return t.length > 0 ? t : undefined;
+}
+
 /**
  * Extracts TLS/HTTP client fingerprints & ASN metadata from Cloudflare's `request.cf`
- * or (only when trustedProxy !== 'none') trusted edge/proxy headers.
+ * or (only when trustedProxy !== 'none') trusted edge/proxy headers. The x-ja4 / x-ja3-hash / x-client-as-org
+ * headers are client-suppliable unless the proxy overwrites them (Cloudflare without Bot Management passes
+ * them through), so every field is shape-checked and bounded: an oversized value can never bloat an event
+ * past the TARPIT_DO ingest cap, the session store or a SIEM line.
  */
 export function extractClientFingerprint(
   request: Request,
@@ -216,12 +241,14 @@ export function extractClientFingerprint(
   }).cf;
 
   const trustHeaders = trustedProxy !== 'none';
-  const ja4 = cf?.botManagement?.ja4 || (trustHeaders ? request.headers.get('x-ja4')?.trim() : undefined) || undefined;
-  const ja3 = cf?.botManagement?.ja3Hash || (trustHeaders ? request.headers.get('x-ja3-hash')?.trim() : undefined) || undefined;
-  const asnHeader = trustHeaders ? request.headers.get('x-client-asn')?.trim() : undefined;
-  const asn = cf?.asn ?? (asnHeader && /^\d+$/.test(asnHeader) ? Number(asnHeader) : undefined);
-  const asOrg = cf?.asOrganization || (trustHeaders ? request.headers.get('x-client-as-org')?.trim() : undefined) || undefined;
-  const country = cf?.country || (trustHeaders ? request.headers.get('cf-ipcountry')?.trim() : undefined) || undefined;
+  const header = (name: string): string | undefined => (trustHeaders ? (request.headers.get(name) ?? undefined) : undefined);
+  const ja4 = fingerprintToken(cf?.botManagement?.ja4) ?? fingerprintToken(header('x-ja4'));
+  const ja3 = fingerprintToken(cf?.botManagement?.ja3Hash) ?? fingerprintToken(header('x-ja3-hash'));
+  const asnHeader = header('x-client-asn')?.trim();
+  const cfAsn = typeof cf?.asn === 'number' && Number.isInteger(cf.asn) && cf.asn >= 0 && cf.asn <= MAX_ASN ? cf.asn : undefined;
+  const asn = cfAsn ?? (asnHeader && /^\d{1,10}$/.test(asnHeader) && Number(asnHeader) <= MAX_ASN ? Number(asnHeader) : undefined);
+  const asOrg = fingerprintLabel(cf?.asOrganization) ?? fingerprintLabel(header('x-client-as-org'));
+  const country = fingerprintToken(cf?.country, MAX_FINGERPRINT_COUNTRY) ?? fingerprintToken(header('cf-ipcountry'), MAX_FINGERPRINT_COUNTRY);
 
   const out: ClientFingerprint = {};
   if (ja4) out.ja4 = ja4;

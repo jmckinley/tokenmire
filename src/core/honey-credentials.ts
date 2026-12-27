@@ -48,9 +48,16 @@ export function honeyCredentials(config: TarpitConfig): HoneyCredentialSet {
   };
 }
 
-/** Telemetry-safe hint: first 6 + '***' + last 4 characters. Never the full value. */
+/** Values at least this long get the 6 + 4 hint; shorter ones reveal 2 + 2 so most of the value stays hidden. */
+const FULL_HINT_MIN_LEN = 20;
+
+/**
+ * Telemetry-safe hint: first 6 + '***' + last 4 characters (first 2 + last 2 for values under 20 chars, where
+ * 6 + 4 would disclose most of the secret). Never the full value.
+ */
 export function maskHoneyValue(value: string): string {
-  return value.length >= MIN_HONEY_LEN ? `${value.slice(0, 6)}***${value.slice(-4)}` : '***';
+  if (value.length < MIN_HONEY_LEN) return '***';
+  return value.length >= FULL_HINT_MIN_LEN ? `${value.slice(0, 6)}***${value.slice(-4)}` : `${value.slice(0, 2)}***${value.slice(-2)}`;
 }
 
 /** Hex digit as a case-insensitive character class (percent-encoding and \u escapes accept either case). */

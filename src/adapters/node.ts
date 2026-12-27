@@ -13,7 +13,12 @@ const MAX_CAPTURED_BODY_BYTES = 16_384;
 const SAFE_HOST_RE = /^(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::\d{1,5})?$/;
 
 function safeParseNodeUrl(req: http.IncomingMessage, trustForwardedProto = false): URL {
-  const rawPath = '/' + (req.url ?? '/').replace(/^\/+/, '');
+  // A backslash in the path is percent-encoded first: the URL parser treats '\' as '/', so "/\host/x" would
+  // otherwise parse as "//host/x" (another host, and path "/x") and alias a decoy the real router never sees
+  const target = req.url ?? '/';
+  const queryAt = target.indexOf('?');
+  const pathPart = (queryAt < 0 ? target : target.slice(0, queryAt)).replace(/\\/g, '%5C');
+  const rawPath = '/' + (pathPart + (queryAt < 0 ? '' : target.slice(queryAt))).replace(/^\/+/, '');
   const rawHost = (req.headers.host ?? '').trim();
   const safeHost = SAFE_HOST_RE.test(rawHost) ? rawHost : 'localhost';
   // Behind a trusted TLS terminator the client used https: emitted URLs (OIDC issuer, gateway base URL)

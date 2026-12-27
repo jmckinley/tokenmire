@@ -57,6 +57,7 @@ try {
     'tests/fable-comprehensive-suite.test.ts',
     'tests/fable-install-setup.test.ts',
     'tests/fable-chaos-and-soak.test.ts',
+    'tests/fable-v131-review.test.ts',
   ]);
 
   runStep('CLI Init (Non-Interactive)', 'node', [

@@ -24,12 +24,18 @@ const SEVERITY_RANK: Record<AlertSeverity, number> = {
   critical: 3,
 };
 
+/**
+ * Everything a line-oriented collector may treat as a record break: C0 and C1 controls (0x85 NEL arrives as a
+ * raw header byte) and the Unicode line / paragraph separators. Flattened so one event is always one CEF line.
+ */
+const CEF_LINE_BREAKS = /[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g;
+
 function cefEscape(val: string): string {
-  return val.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/[\x00-\x1f\x7f]+/g, ' ');
+  return val.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(CEF_LINE_BREAKS, ' ');
 }
 
 function cefExtEscape(val: string): string {
-  return val.replace(/\\/g, '\\\\').replace(/=/g, '\\=').replace(/[\x00-\x1f\x7f]+/g, ' ');
+  return val.replace(/\\/g, '\\\\').replace(/=/g, '\\=').replace(CEF_LINE_BREAKS, ' ');
 }
 
 /**

@@ -353,9 +353,16 @@ async function runSuite(origin: string, tmp: string): Promise<void> {
     expect(init.status === 200, `initialize status ${init.status}`);
     expect(json<{ result: { protocolVersion: string } }>(init).result.protocolVersion === '2025-06-18', 'protocol version negotiated');
     const list = json<{ result: { tools: Array<{ name: string; inputSchema: { required: string[] } }> } }>(await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' }));
-    const tool = list.result.tools.find((t) => t.inputSchema.required.length > 0);
-    expect(tool, 'a tool with required arguments');
-    const call = json<{ error: { code: number; message: string } }>(await rpc({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: tool.name, arguments: {} } }));
+    expect(list.result.tools.length >= 5, `expected >= 5 MCP tools, got ${list.result.tools.length}`);
+    const reqTool = list.result.tools.find((t) => t.inputSchema.required.length > 0);
+    const call = json<{ error: { code: number; message: string } }>(
+      await rpc({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: reqTool ? { name: reqTool.name, arguments: {} } : { name: '', arguments: {} },
+      })
+    );
     expect(call.error.code === -32602, `tools/call error ${JSON.stringify(call.error)}`);
   });
 

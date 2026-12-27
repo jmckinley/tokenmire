@@ -24,7 +24,8 @@ export const MAX_INGEST_NUMBER = 1e9;
 const MAX_NESTED_STRING = 128;
 const MAX_MITRE_ATTACK = 12;
 const MAX_CANARY_REPLAYS = 16;
-const MAX_CANARY_STRING = 512;
+/** Fits the longest canary TokenMire issues (the 925-char kubeconfig service-account token). */
+const MAX_CANARY_STRING = 1024;
 const MITRE_ENGAGE_GOALS: ReadonlySet<string> = new Set<MitreEngageGoal>(['Expose', 'Elicit', 'Affect']);
 const AGENT_PROTOCOL_KINDS: ReadonlySet<string> = new Set<AgentProtocolInfo['kind']>(['mcp', 'openai', 'graphql', 'oidc']);
 const AGENT_PROTOCOL_OPERATIONS: ReadonlySet<string> = new Set<NonNullable<AgentProtocolInfo['operation']>>([
@@ -90,7 +91,7 @@ function normalizeFingerprint(v: unknown): ClientFingerprint | undefined {
   return Object.keys(fp).length > 0 ? fp : undefined;
 }
 
-/** Keeps only { type, value, originallyIssuedToIp } string triples (each <= 512 chars), at most 16 entries. */
+/** Keeps only { type, value, originallyIssuedToIp } string triples (each <= 1024 chars), at most 16 entries. */
 function canaryReplayList(v: unknown): TarpitEvent['canaryReplays'] {
   if (!Array.isArray(v)) return [];
   const out: TarpitEvent['canaryReplays'] = [];

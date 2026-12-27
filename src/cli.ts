@@ -60,6 +60,19 @@ function envValue(raw: string): string {
   return `"${flat.replace(/"/g, "'")}"`;
 }
 
+/**
+ * A webhook URL is a bearer secret (Slack / Discord / PagerDuty put the credential in the path or query), and
+ * `test-alert --send` output lands in terminals, CI logs and tickets: only the origin is ever printed.
+ */
+function redactWebhookUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    return `${u.origin}/***`;
+  } catch {
+    return '<invalid webhook URL>';
+  }
+}
+
 async function runInit(flags: Record<string, string>): Promise<void> {
   const outPath = path.resolve(process.cwd(), flags.out ?? '.env');
   const nonInteractive = flags['non-interactive'] === 'true' || !input.isTTY;
@@ -353,14 +366,14 @@ if (cmd === 'init') {
         body: JSON.stringify(payload),
       });
       await res.body?.cancel();
-      console.log(`Sent ${format} test alert to ${config.alertWebhookUrl} -> HTTP ${res.status}`);
+      console.log(`Sent ${format} test alert to ${redactWebhookUrl(config.alertWebhookUrl)} -> HTTP ${res.status}`);
       if (!res.ok) {
         console.error(`Webhook rejected the test alert (HTTP ${res.status}).`);
         process.exitCode = 1;
       }
     } catch (err) {
       const cause = (err as { cause?: { code?: string; message?: string } }).cause;
-      console.error(`Could not deliver test alert to ${config.alertWebhookUrl}: ${cause?.code ?? cause?.message ?? (err as Error).message}`);
+      console.error(`Could not deliver test alert to ${redactWebhookUrl(config.alertWebhookUrl)}: ${cause?.code ?? cause?.message ?? (err as Error).message}`);
       process.exitCode = 1;
     }
   } else {
