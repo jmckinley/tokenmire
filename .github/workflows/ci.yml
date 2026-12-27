@@ -22,7 +22,7 @@ jobs:
         run: npm run bench:do -- --assert
       - name: Strict TypeScript typecheck
         run: |
-          npm install --no-save --no-package-lock typescript@5.8.3 @types/node@24.0.0
+          npm install --no-save --no-package-lock typescript@5.8.3 @types/node@24
           npx tsc --noEmit
       - name: Smoke-test CLI init & doctor
         run: |

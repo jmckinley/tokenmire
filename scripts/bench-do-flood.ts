@@ -152,7 +152,7 @@ async function runKvScenario(distinctIps: number) {
     TARPIT_MODE: 'stealth',
     MAX_KV_WRITES_PER_IP_PER_MIN: '2',
   });
-  const engine = new TarpitEngine(cfg, { kv });
+  const engine = new TarpitEngine(cfg, { canaryStore: kv });
   const decoys = engine.getCatalog().decoys;
   const targetPath = decoys.find((d) => d.category === 'env_config')?.path ?? decoys[0]!.path;
 
@@ -162,7 +162,7 @@ async function runKvScenario(distinctIps: number) {
       new Request(`https://bench.example${targetPath}`, {
         headers: { 'cf-connecting-ip': ip },
       }),
-      { clientIp: ip },
+      { remoteAddress: ip },
     );
     await res.response?.body?.cancel();
   }
