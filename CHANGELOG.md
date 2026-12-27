@@ -2,6 +2,27 @@
 
 All notable changes to **TokenMire** are documented in this file.
 
+## [1.4.0] - 2026-12-26
+
+### Added
+- **Fail-closed persistent seed guard (`REQUIRE_PERSISTENT_SEED=true`):** refuses to fall back to an ephemeral seed when `TARPIT_SEED` is unset or a placeholder. Node exits with code `1`; Cloudflare Workers disables the decoy engine and passes through to `UPSTREAM_ORIGIN` (or returns `503` standalone) while logging once per isolate.
+- **Workers config doctor (`doctor --target workers` / `doctor --wrangler [path]`):** inspects `wrangler.toml [vars]`, warns if `EPOCH_REFRESH_COOLDOWN_MIN > 0` on Workers, and treats omitted `[vars]` secrets as Wrangler secret reminders.
+- **Inline proxy WebSocket support & upstream timeout (`UPSTREAM_TIMEOUT_MS`):** forwards `GET` requests with `Upgrade: websocket` (keeping `h2c` and `POST` upgrades stripped), enforces a 30-second default header-only timeout (`504 Gateway Timeout`, `502 Bad Gateway` on upstream errors), and propagates client disconnects.
+- **Alarm-batched Durable Object persistence (`FLUSH_INTERVAL_MS = 2000`):** leading-edge write followed by 2-second `TokenMireStateDO.alarm()` batched flushing cuts DO storage writes by 98.8% under flood while keeping sparse traffic immediately durable and leaving evicted empty instances safe on alarm wake.
+- **Bounded push retries & SIEM circuit breaker (`src/core/http-retry.ts`):** retries alert webhooks and SIEM push up to 2 times on `5xx`/`429`/timeout with fresh per-attempt signals (never retrying other `4xx`), plus consecutive-failure and in-flight burst suppression on `SiemPushForwarder`.
+- **DO/KV flood benchmark (`npm run bench:do`):** deterministic write-amplification benchmark (`scripts/bench-do-flood.ts`, `--json`, `--assert`) gated in CI.
+- **Supply-chain, container & strict dashboard auth hardening:** 40-char SHA-pinned GitHub Actions, read-only CI permissions, `.github/dependabot.yml`, digest-pinned `Dockerfile` base image + zero-dependency `src/healthcheck.ts` (`HEALTHCHECK` verified in `docker-smoke`), and `DASHBOARD_ALLOW_QUERY_TOKEN` (defaults to `false` under `AUTH_GATE_MODE=strict`, with stealth `POST <prefix>/dashboard` cookie login).
+
+### Changed (Behavior Notes)
+- `wrangler.toml` no longer sets `EPOCH_REFRESH_COOLDOWN_MIN = "120"`, and the Workers adapter defaults blank or non-numeric values to `0` to prevent per-isolate epoch drift.
+- Under `AUTH_GATE_MODE=strict`, `?token=` query login is disabled by default (`DASHBOARD_ALLOW_QUERY_TOKEN=false`). Use `Authorization: Bearer` or `POST <prefix>/dashboard`, or set `DASHBOARD_ALLOW_QUERY_TOKEN=true` explicitly.
+- Inline proxy requests to `UPSTREAM_ORIGIN` now enforce a 30-second response-header timeout by default (configurable via `UPSTREAM_TIMEOUT_MS`, 1000 to 120000 ms).
+- Global Durable Object snapshots batch storage writes on a 2-second alarm interval under flood (worst-case hard-kill loss window is 2 seconds of the global aggregate; isolate logs and push SIEM are unaffected).
+
+### Security & Hardening (Fable Review)
+- Bounded and shape-validated `x-ja4` / `x-ja3-hash` / `cf-ipcountry` / `x-client-as-org` headers so oversized client headers cannot cause Durable Object `413` global-feed evasion (`src/core/signals.ts`).
+- Capped per-event `canaryReplays` (16) and `method` (16 chars), added guaranteed-fit `serializeEventForIngest` slimming (`src/core/state-sync.ts`), raised DO normalizer canary string cap to 1024 for K8s SA tokens (`src/core/event-normalize.ts`), removed `Host`-header SSH key comment cache poisoning (`src/core/tarpit-engine.ts`), redacted webhook URLs in `test-alert --send` (`src/cli.ts`), escaped backslash path aliases (`src/adapters/node.ts`), stripped Unicode line breaks in CEF (`src/core/siem.ts`), tightened short honey masking (`src/core/honey-credentials.ts`), and added fail-open exception handling in `src/adapters/cloudflare.ts`.
+
 ## [1.3.1] - 2026-12-26
 
 ### Added

@@ -17,7 +17,7 @@ import type { MitreAttackTechnique } from './types.ts';
 export type { SiemFormat };
 
 /** Product version stamped into CEF headers and OCSF metadata (matches package.json from v1.2.0). */
-export const PRODUCT_VERSION = '1.3.1';
+export const PRODUCT_VERSION = '1.4.0';
 const STIX_STATIC_CREATED = '2026-01-01T00:00:00.000Z';
 
 const SEVERITY_RANK: Record<AlertSeverity, number> = {

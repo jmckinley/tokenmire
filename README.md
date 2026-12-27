@@ -9,7 +9,7 @@
 
 A zero-dependency passive tarpit and deception utility built to slow down autonomous offensive AI agents (such as ARTEX, ScopeWeaver, AntiFox, and PentAGI), consume their LLM token budgets, and emit MITRE-enriched SIEM and alert telemetry.
 
-**Documentation:** **[Installation Guide](./docs/INSTALLATION.md)** · **[User & Operator Guide](./docs/USER_GUIDE.md)** · **[Integration Recipes](./docs/SETUP.md)** · **[Overview & Comparison Deck](./docs/TokenMire-Overview-Deck.pdf)** · **[v1.3.1 Release](https://github.com/jmckinley/tokenmire/releases/tag/v1.3.1)** · **[Landing Page](https://jmckinley.github.io/tokenmire/)**
+**Documentation:** **[Installation Guide](./docs/INSTALLATION.md)** · **[User & Operator Guide](./docs/USER_GUIDE.md)** · **[Integration Recipes](./docs/SETUP.md)** · **[Overview & Comparison Deck](./docs/TokenMire-Overview-Deck.pdf)** · **[v1.4.0 Release](https://github.com/jmckinley/tokenmire/releases/tag/v1.4.0)** · **[Landing Page](https://jmckinley.github.io/tokenmire/)**
 
 > **Disclaimer:** TokenMire is provided **"AS IS"** with **no warranty and no liability** (see [LICENSE](./LICENSE) and [Disclaimer](#disclaimer--limitation-of-liability) below). It is not legal or security advice and does not guarantee prevention or detection of any attack. Deploy only on infrastructure you own or are authorized to protect, at your own risk.
 
@@ -100,8 +100,9 @@ npm run doctor                                   # Preflight config validator (p
 node src/cli.ts doctor --compare https://your-origin.example/   # Diff origin vs decoy response headers
 node src/cli.ts mint-canary --type mcp --label ci-laptop --origin https://your-origin.example > .mcp.json
 npm run dev                                      # Start local server (auto-loads .env)
-npm run verify                                   # Full harness: 751 tests, 90% V8 coverage gate (currently 99.6%), CLI init/doctor
-npm run test:coverage                            # Run the 751 tests with V8 coverage thresholds
+npm run verify                                   # Full harness: 764 tests, 90% V8 coverage gate (currently 99.1%), CLI init/doctor
+npm run test:coverage                            # Run the 764 tests with V8 coverage thresholds
+npm run bench:do -- --assert                     # Deterministic DO/KV flood write-amplification benchmark
 npm run verify:workerd                           # Run the Cloudflare adapter on real workerd (wrangler dev --local) and test it end to end
 node src/cli.ts paths --seed <seed> --org acme   # Preview polymorphic decoy catalog
 node src/cli.ts test-alert --format slack        # Preview or send a test alert (--webhook <url> --send)
