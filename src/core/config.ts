@@ -3,6 +3,9 @@ import {
   INSECURE_DEFAULT_SEED,
   MAX_KV_WRITES_PER_IP_PER_MIN_LIMIT,
   STEALTH_TIMING_DEFAULTS,
+  UPSTREAM_TIMEOUT_MS_DEFAULT,
+  UPSTREAM_TIMEOUT_MS_MAX,
+  UPSTREAM_TIMEOUT_MS_MIN,
 } from './types.ts';
 import type {
   AiProvider,
@@ -105,6 +108,24 @@ export function clampKvWriteBudget(val: number | undefined): number {
   return Math.min(MAX_KV_WRITES_PER_IP_PER_MIN_LIMIT, Math.max(0, Math.floor(val)));
 }
 
+/** Clamps the upstream header timeout to a whole number of ms in 1000..120000 (non-finite values: the default). */
+export function clampUpstreamTimeoutMs(val: number | undefined): number {
+  if (val === undefined || !Number.isFinite(val)) return UPSTREAM_TIMEOUT_MS_DEFAULT;
+  return Math.min(UPSTREAM_TIMEOUT_MS_MAX, Math.max(UPSTREAM_TIMEOUT_MS_MIN, Math.floor(val)));
+}
+
+/**
+ * Thrown by configFromEnv when REQUIRE_PERSISTENT_SEED is on and TARPIT_SEED is unset or a placeholder.
+ * Adapters fail closed on it (Node: exit 1; Workers: engine off) rather than run on an ephemeral seed whose
+ * decoy paths and canaries differ per process or isolate.
+ */
+export class PersistentSeedRequiredError extends Error {
+  constructor() {
+    super('REQUIRE_PERSISTENT_SEED is set but TARPIT_SEED is unset or a placeholder');
+    this.name = 'PersistentSeedRequiredError';
+  }
+}
+
 /**
  * Builds a full config from programmatic overrides on top of DEFAULT_CONFIG.
  * With tarpitMode 'stealth', timing defaults to zero latency unless the overrides set it explicitly.
@@ -155,6 +176,7 @@ export function isPlaceholderSeed(seed: string): boolean {
 export function configFromEnv(env: Record<string, string | undefined>): TarpitConfig {
   let seed = env.TARPIT_SEED?.trim() || '';
   if (isPlaceholderSeed(seed)) {
+    if (parseBool(env.REQUIRE_PERSISTENT_SEED, false)) throw new PersistentSeedRequiredError();
     seed = generateEphemeralSeed();
     console.warn(
       '[tokenmire] WARNING: TARPIT_SEED is unset or using a placeholder/insecure default. ' +
@@ -165,6 +187,7 @@ export function configFromEnv(env: Record<string, string | undefined>): TarpitCo
   // Stealth preset: zero-latency timing defaults; explicit BASE_TTFB_MS / DRIP_DELAY_MS / DRIP_CHUNKS still win
   const tarpitMode = parseTarpitMode(env.TARPIT_MODE);
   const timingDefaults = tarpitMode === 'stealth' ? STEALTH_TIMING_DEFAULTS : DEFAULT_CONFIG;
+  const authGateMode = parseAuthGateMode(env.AUTH_GATE_MODE);
 
   return {
     seed,
@@ -193,6 +216,7 @@ export function configFromEnv(env: Record<string, string | undefined>): TarpitCo
     trustedProxyHops: Math.floor(clampNum(parseNum(env.TRUSTED_PROXY_HOPS, DEFAULT_CONFIG.trustedProxyHops), 1, 10)),
     mirrorHeaders: parseMirrorHeaders(env.MIRROR_HEADERS_JSON),
     upstreamOrigin: env.UPSTREAM_ORIGIN?.trim() || undefined,
+    upstreamTimeoutMs: clampUpstreamTimeoutMs(parseNum(env.UPSTREAM_TIMEOUT_MS, UPSTREAM_TIMEOUT_MS_DEFAULT)),
     aiProvider: parseAiProvider(env.AI_PROVIDER, DEFAULT_CONFIG.aiProvider),
     aiApiKey: env.AI_API_KEY?.trim() || undefined,
     aiModel: env.AI_MODEL?.trim() || undefined,
@@ -201,13 +225,15 @@ export function configFromEnv(env: Record<string, string | undefined>): TarpitCo
     aiMaxCallsPerHour: Math.floor(clampNum(parseNum(env.AI_MAX_CALLS_PER_HOUR, DEFAULT_CONFIG.aiMaxCallsPerHour), 0, 10_000)),
     aiTimeoutMs: Math.floor(clampNum(parseNum(env.AI_TIMEOUT_MS, DEFAULT_CONFIG.aiTimeoutMs), 100, 60_000)),
     dashboardToken: env.DASHBOARD_TOKEN?.trim() || undefined,
+    // Query-string tokens leak into access logs, browser history and Referer: off by default under strict
+    dashboardAllowQueryToken: parseBool(env.DASHBOARD_ALLOW_QUERY_TOKEN, authGateMode !== 'strict'),
     adminPathPrefix: env.ADMIN_PATH_PREFIX?.trim() || DEFAULT_CONFIG.adminPathPrefix,
     siemPushUrl: env.SIEM_PUSH_URL?.trim() || undefined,
     siemPushToken: env.SIEM_PUSH_TOKEN?.trim() || undefined,
     siemPushFormat: parseSiemFormat(env.SIEM_PUSH_FORMAT, DEFAULT_CONFIG.siemPushFormat),
     throttleAfterHits: Math.floor(clampNum(parseNum(env.THROTTLE_AFTER_HITS, DEFAULT_CONFIG.throttleAfterHits ?? 1), 1, 100)),
     authGateLabyrinth: parseBool(env.AUTH_GATE_LABYRINTH, DEFAULT_CONFIG.authGateLabyrinth ?? false),
-    authGateMode: parseAuthGateMode(env.AUTH_GATE_MODE),
+    authGateMode,
     authGateGraphql: parseAuthGateGraphql(env.AUTH_GATE_GRAPHQL),
     enableAiLures: parseBool(env.ENABLE_AI_LURES, true),
     rootLures: parseRootLureMode(env.ROOT_LURES),

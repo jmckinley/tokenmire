@@ -267,11 +267,11 @@ describe('Code Audit Security, Performance, Logic & Data Standards Regressions',
       session: r1.session,
     } satisfies TarpitEvent;
 
-    // Failed webhook delivery must roll back cooldown so immediate retry succeeds
+    // Failed webhook delivery (1 initial + 2 retries = 3 attempts) must roll back cooldown so immediate retry succeeds (4th call)
     assert.equal(await mgr.dispatchAlert(cfg, ev, 1000), false);
     failNext = false;
     assert.equal(await mgr.dispatchAlert(cfg, ev, 1500), true);
-    assert.equal(calls, 2);
+    assert.equal(calls, 4);
 
     // TelemetryStore circular ring buffer wraps cleanly past capacity
     const store = new TelemetryStore(3);

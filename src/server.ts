@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { configFromEnv } from './core/config.ts';
+import { configFromEnv, PersistentSeedRequiredError } from './core/config.ts';
 import { normalizeAdminPrefix } from './core/dashboard.ts';
 import { buildDecoyCatalog } from './core/path-generator.ts';
 import { parseEnvFile } from './core/doctor.ts';
@@ -11,7 +11,16 @@ const envPath = path.resolve(process.cwd(), '.env');
 const fileEnv = fs.existsSync(envPath) ? parseEnvFile(fs.readFileSync(envPath, 'utf8')) : {};
 const mergedEnv: Record<string, string | undefined> = { ...fileEnv, ...process.env };
 
-const config = configFromEnv(mergedEnv);
+let config: ReturnType<typeof configFromEnv>;
+try {
+  config = configFromEnv(mergedEnv);
+} catch (err) {
+  if (err instanceof PersistentSeedRequiredError) {
+    console.error(`[tokenmire] FATAL: ${err.message}`);
+    process.exit(1);
+  }
+  throw err;
+}
 const parsedPort = Number(mergedEnv.PORT);
 const port = Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? Math.floor(parsedPort) : 8787;
 

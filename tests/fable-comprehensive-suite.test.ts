@@ -1783,9 +1783,10 @@ describe('Fable 3d: HTTP hygiene on the live server', () => {
     assert.match(String(dash.headers['content-security-policy']), /script-src 'nonce-[0-9a-f]{32}'/);
     assert.deepEqual([dash.headers['x-frame-options'], dash.headers['referrer-policy'], dash.headers['cache-control']], ['DENY', 'no-referrer', 'no-store']);
     assert.equal(dash.body.includes(DASH), false, 'the dashboard HTML never embeds the token');
+    // Under AUTH_GATE_MODE=strict, ?token= query login is disabled by default (stealth 404, no cookie)
     const viaQuery = await get(`/_tarpit/dashboard?token=${encodeURIComponent(DASH)}`);
-    assert.match(String(viaQuery.headers['set-cookie']), /^tm_auth=.*; Path=\/_tarpit; HttpOnly; SameSite=Strict/);
-    assert.equal(viaQuery.body.includes(DASH), false);
+    assert.equal(viaQuery.status, 404);
+    assert.equal(viaQuery.headers['set-cookie'], undefined);
   });
 
   it('HEAD never returns a body, and a slow / aborted client leaves no open stream slots behind', async () => {

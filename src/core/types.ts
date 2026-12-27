@@ -121,6 +121,11 @@ export interface TarpitConfig {
   mirrorHeaders?: Record<string, string>;
   /** Optional upstream origin to proxy legitimate non-decoy requests to. */
   upstreamOrigin?: string;
+  /**
+   * Cloudflare adapter: max time in ms to wait for the upstream's response headers before answering 504
+   * (default 30000, clamped to 1000..120000). The body, SSE streams and WebSockets are never cut by it.
+   */
+  upstreamTimeoutMs?: number;
   /** Optional AI provider ('none' | 'gemini' | 'openai') for synthesized decoys that match your domain. */
   aiProvider: AiProvider;
   /** API key for the chosen AI provider (kept server-side). */
@@ -137,6 +142,12 @@ export interface TarpitConfig {
   aiTimeoutMs: number;
   /** Bearer/query token to enable the stealth live dashboard and SIEM pull feeds (unset = disabled / 404). */
   dashboardToken?: string;
+  /**
+   * Accept the dashboard token as a `?token=` query parameter. Undefined resolves by authGateMode: off under
+   * 'strict', on under 'permissive'. When off, `?token=` is ignored entirely (stealth 404) and a browser logs
+   * in by POSTing the token to `<prefix>/dashboard` instead; Bearer and the tm_auth cookie always work.
+   */
+  dashboardAllowQueryToken?: boolean;
   /** URL prefix for the stealth dashboard & SIEM feeds (default "/_tarpit"). */
   adminPathPrefix: string;
   /** Optional push SIEM endpoint (Splunk HEC, Sentinel DCR, Datadog Logs, Cribl). */
@@ -322,6 +333,7 @@ export const DEFAULT_CONFIG: TarpitConfig = {
   trustedProxyHops: 1,
   mirrorHeaders: undefined,
   upstreamOrigin: undefined,
+  upstreamTimeoutMs: 30_000,
   aiProvider: 'none',
   aiApiKey: undefined,
   aiModel: undefined,
@@ -351,6 +363,11 @@ export const DEFAULT_CONFIG: TarpitConfig = {
  * limit such as the Cloudflare KV free tier's 1,000 writes/day.
  */
 export const MAX_KV_WRITES_PER_IP_PER_MIN_LIMIT = 1000;
+
+/** Bounds for upstreamTimeoutMs / UPSTREAM_TIMEOUT_MS. */
+export const UPSTREAM_TIMEOUT_MS_MIN = 1_000;
+export const UPSTREAM_TIMEOUT_MS_MAX = 120_000;
+export const UPSTREAM_TIMEOUT_MS_DEFAULT = 30_000;
 
 /** Timing defaults applied by the 'stealth' preset unless explicitly overridden. */
 export const STEALTH_TIMING_DEFAULTS = { baseTtfbMs: 0, dripDelayMs: 0, dripChunks: 1 } as const;

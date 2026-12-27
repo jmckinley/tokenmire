@@ -5,19 +5,24 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test-and-typecheck:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
       - name: Run full test suite with V8 coverage thresholds
         run: npm run test:coverage
+      - name: Run DO/KV flood write-amplification benchmark assertion
+        run: npm run bench:do -- --assert
       - name: Strict TypeScript typecheck
         run: |
-          npm install --no-save --no-package-lock typescript @types/node
+          npm install --no-save --no-package-lock typescript@5.8.3 @types/node@24.0.0
           npx tsc --noEmit
       - name: Smoke-test CLI init & doctor
         run: |
@@ -29,8 +34,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
       - name: Install wrangler (not saved to package.json)
@@ -42,14 +47,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - name: Build Docker image and verify live container + clean SIGTERM shutdown
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build Docker image and verify live container, healthcheck, and clean SIGTERM shutdown
         run: |
           docker build -t tokenmire-ci:test .
           CID=$(docker run -d -p 18787:8787 \
             -e TARPIT_SEED=ci-docker-smoke-seed-32chars-min000 \
             -e DASHBOARD_TOKEN=ci-docker-dash-token-32chars-min0 \
             -e TARPIT_MODE=stealth \
+            --health-interval=2s \
+            --health-start-period=1s \
             tokenmire-ci:test)
           trap 'docker rm -f "$CID" >/dev/null 2>&1 || true' EXIT
           for i in $(seq 1 30); do
@@ -59,6 +66,14 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18787/robots.txt)" = "200"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18787/_tarpit/dashboard)" = "404"
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer ci-docker-dash-token-32chars-min0' http://127.0.0.1:18787/_tarpit/api/stats)" = "200"
+          HEALTH=""
+          for i in $(seq 1 20); do
+            HEALTH=$(docker inspect -f '{{.State.Health.Status}}' "$CID")
+            if [ "$HEALTH" = "healthy" ]; then break; fi
+            sleep 0.5
+          done
+          echo "Container health: $HEALTH"
+          test "$HEALTH" = "healthy"
           docker stop -t 5 "$CID"
           EXIT_CODE=$(docker inspect -f '{{.State.ExitCode}}' "$CID")
           echo "Container exited with code: $EXIT_CODE"

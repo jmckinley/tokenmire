@@ -22,7 +22,8 @@ import type { OidcPublicJwk, OidcSigningKey } from './crypto-keys.ts';
 import { SessionAndAlertManager } from './alerting.ts';
 import { AiDecoySynthesizer } from './ai-synthesizer.ts';
 import { SiemPushForwarder, TelemetryStore } from './siem.ts';
-import { handleAdminAndSiemRequest, normalizeAdminPrefix } from './dashboard.ts';
+import { handleAdminAndSiemRequest, handleDashboardLogin, isDashboardLoginRequest, normalizeAdminPrefix } from './dashboard.ts';
+import type { RetryOptions } from './http-retry.ts';
 import {
   buildGraphqlUnauthorizedPayload,
   buildUnauthorizedPayload,
@@ -353,15 +354,17 @@ export class TarpitEngine {
        * Under ROOT_LURES=auto the fixed paths /v1/models, /v1/chat/completions and /mcp are claimed only then.
        */
       standalone?: boolean;
+      /** Retry policy for alert webhook and push SIEM deliveries (default: 2 retries, see http-retry.ts). */
+      retry?: RetryOptions;
     },
   ) {
     this.config = config;
     this.claimRootLures = claimsRootLures(config, options?.standalone === true);
     this.honey = honeyCredentials(config);
-    this.sessionAlerts = new SessionAndAlertManager({ fetchFn: options?.fetchFn });
+    this.sessionAlerts = new SessionAndAlertManager({ fetchFn: options?.fetchFn, retry: options?.retry });
     this.aiSynthesizer = new AiDecoySynthesizer({ fetchFn: options?.fetchFn });
     this.telemetry = new TelemetryStore(1000);
-    this.siemForwarder = new SiemPushForwarder({ fetchFn: options?.fetchFn });
+    this.siemForwarder = new SiemPushForwarder({ fetchFn: options?.fetchFn, retry: options?.retry });
     this.canaryRegistry = new CanaryRegistry(2000);
     this.cadenceTracker = new CadenceTracker(2000);
     this.onEvent = options?.onEvent;
@@ -1071,6 +1074,9 @@ export class TarpitEngine {
         return true;
       }
     }
+    if (upperMethod === 'POST' && isDashboardLoginRequest(upperMethod, url, this.config)) {
+      return true;
+    }
     if (
       this.config.enableRobotsLure &&
       url.pathname === '/robots.txt' &&
@@ -1212,6 +1218,14 @@ export class TarpitEngine {
       );
       if (adminRes) {
         return { matched: true, response: adminRes };
+      }
+    }
+    // 0b. Browser login when ?token= is off: POST the token to <prefix>/dashboard. A wrong or missing token
+    // falls through untouched (the body is read from a clone), so it gets the same miss as any unknown path.
+    if (upperMethod === 'POST' && isDashboardLoginRequest(upperMethod, url, this.config)) {
+      const loginRes = await handleDashboardLogin(request, url, this.config);
+      if (loginRes) {
+        return { matched: true, response: loginRes };
       }
     }
 

@@ -11,7 +11,12 @@ compatibility_flags = ["enable_request_signal"]
 # TARPIT_ORG_HINT = "acme"
 # Auto-rotate generated paths every 24h (previous window remains valid for graceful overlap)
 ROTATION_WINDOW_HOURS = "24"
-EPOCH_REFRESH_COOLDOWN_MIN = "120"
+# Post-attack epoch refresh is OFF on Workers (the adapter defaults it to 0 and it is deliberately not set
+# here): each isolate keeps its own epoch counter and nothing syncs it, so any value above 0 lets isolates
+# drift apart and serve different decoy paths. Rely on ROTATION_WINDOW_HOURS for rotation instead.
+# Fail closed instead of running on a per-isolate ephemeral seed when TARPIT_SEED is missing or a placeholder
+# (with UPSTREAM_ORIGIN: passthrough proxy with the engine off; standalone: plain 503). Default false.
+# REQUIRE_PERSISTENT_SEED = "true"
 DECOYS_PER_CATEGORY = "6"
 # Operating mode: "tarpit" (default, latency below applies) or "stealth" (Silent Canary Mode: wire-speed decoys,
 # no timing tell, all canaries/labyrinth/alerts still active). For stealth, ALSO comment out the three
@@ -63,8 +68,15 @@ THROTTLE_AFTER_HITS = "1"
 # ROOT_LURES = "auto"
 # Optional upstream origin to proxy legitimate non-decoy traffic to
 # UPSTREAM_ORIGIN = "https://your-real-app.example.com"
+# Max wait for the upstream's response headers before a 504 (1000..120000 ms, default 30000). Bodies, SSE
+# and WebSockets are never cut. Raise it if your origin has long-poll or slow report endpoints.
+# UPSTREAM_TIMEOUT_MS = "30000"
 # Stealth Live Dashboard & Pull SIEM Feeds (disabled / 404 unless DASHBOARD_TOKEN is set via wrangler secret)
 ADMIN_PATH_PREFIX = "/_tarpit"
+# Accept the dashboard token as ?token= (leaks into logs, history and Referer). Default: "false" under
+# AUTH_GATE_MODE=strict, "true" under permissive. When off, use Authorization: Bearer, or log a browser in by
+# POSTing token=<DASHBOARD_TOKEN> to <ADMIN_PATH_PREFIX>/dashboard (sets an HttpOnly cookie).
+# DASHBOARD_ALLOW_QUERY_TOKEN = "false"
 # Optional Push SIEM Forwarding (Splunk HEC, Sentinel DCR, Datadog Logs, Cribl)
 # SIEM_PUSH_URL = "https://splunk.example.com:8088/services/collector/raw"
 # SIEM_PUSH_FORMAT = "ecs" # ecs | cef | ocsf | ndjson

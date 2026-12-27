@@ -1547,7 +1547,7 @@ describe('5b. Deployment config integrity', () => {
     const of = (keyword: string): string[] => instructions.filter((l) => l.startsWith(`${keyword} `)).map((l) => l.slice(keyword.length + 1).trim());
 
     it('runs the real server entrypoint on a Node that satisfies engines, as a non-root user', () => {
-      const from = of('FROM').at(-1)!.match(/^node:(\d+)(?:\.(\d+))?[\w.-]*$/);
+      const from = of('FROM').at(-1)!.match(/^node:(\d+)(?:\.(\d+))?[\w.-]*(?:@sha256:[0-9a-f]{64})?$/);
       assert.ok(from, `unexpected base image: ${of('FROM').join(', ')}`);
       const major = Number(from[1]);
       assert.ok(major > 22 || (major === 22 && (from[2] === undefined || Number(from[2]) >= 18)), 'base image Node is older than engines.node');
@@ -1583,7 +1583,9 @@ describe('5b. Deployment config integrity', () => {
       for (const name of [...Object.keys(envs), ...of('ARG').map((a) => a.split('=')[0]!)]) {
         assert.ok(!SECRET_ENV_NAMES.includes(name) && !/SECRET|TOKEN|KEY|SEED|PASSWORD/.test(name), `${name} must be supplied at runtime, not baked into the image`);
       }
-      assert.deepEqual(secretFindings(dockerfile), []);
+      // Ignore pinned OCI @sha256:<64-hex> image digests when scanning for baked secrets
+      const dockerfileWithoutDigests = dockerfile.replace(/@sha256:[0-9a-f]{64}/g, '');
+      assert.deepEqual(secretFindings(dockerfileWithoutDigests), []);
     });
 
     it('docker-compose.yml loads secrets from .env only and stays locked down', () => {

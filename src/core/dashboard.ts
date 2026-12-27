@@ -61,20 +61,40 @@ function extractCookieToken(request: Request): string {
   }
 }
 
-function isAuthorized(request: Request, url: URL, expectedToken: string | undefined): boolean {
+/**
+ * Whether the dashboard token is accepted as `?token=`. An explicit dashboardAllowQueryToken wins; undefined
+ * (programmatic configs) resolves by the same rule as the env default: off under strict, on under permissive.
+ */
+export function resolveDashboardAllowQueryToken(config: Pick<TarpitConfig, 'dashboardAllowQueryToken' | 'authGateMode'>): boolean {
+  return config.dashboardAllowQueryToken ?? (config.authGateMode ?? 'permissive') !== 'strict';
+}
+
+function extractBearerToken(request: Request): string {
+  const bearerMatch = (request.headers.get('authorization') ?? '').match(/^Bearer\s+(.+)$/i);
+  return bearerMatch ? bearerMatch[1]!.trim() : '';
+}
+
+function isAuthorized(request: Request, url: URL, expectedToken: string | undefined, allowQueryToken: boolean): boolean {
   if (!expectedToken || expectedToken.length === 0) return false;
-  const authHeader = request.headers.get('authorization') ?? '';
-  const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
-  const bearer = bearerMatch ? bearerMatch[1]!.trim() : '';
+  const bearer = extractBearerToken(request);
   if (bearer && safeTokenEqual(bearer, expectedToken)) return true;
 
   const cookieToken = extractCookieToken(request);
   if (cookieToken && safeTokenEqual(cookieToken, expectedToken)) return true;
 
-  const queryToken = url.searchParams.get('token') ?? '';
-  if (queryToken && safeTokenEqual(queryToken, expectedToken)) return true;
+  // With query tokens off the parameter is never read or compared: ?token=<correct> is exactly as
+  // unauthenticated as ?token=guess (no timing oracle, no cookie, no Durable Object round trip).
+  if (allowQueryToken) {
+    const queryToken = url.searchParams.get('token') ?? '';
+    if (queryToken && safeTokenEqual(queryToken, expectedToken)) return true;
+  }
 
   return false;
+}
+
+function authCookie(token: string, prefix: string, url: URL): string {
+  const secureFlag = url.protocol === 'https:' ? '; Secure' : '';
+  return `tm_auth=${encodeURIComponent(token)}; Path=${prefix}; HttpOnly; SameSite=Strict; Max-Age=28800${secureFlag}`;
 }
 
 function generateNonce(): string {
@@ -245,7 +265,105 @@ export function isAuthorizedGlobalStateRequest(request: Request, url: URL, confi
   if (request.method.toUpperCase() !== 'GET' || !config.dashboardToken) return false;
   const sub = adminSubpath(url, normalizeAdminPrefix(config.adminPathPrefix));
   if (sub === null || !GLOBAL_STATE_SUBPATHS.has(sub)) return false;
-  return isAuthorized(request, url, config.dashboardToken);
+  return isAuthorized(request, url, config.dashboardToken, resolveDashboardAllowQueryToken(config));
+}
+
+/** Largest login body read (a token plus form or JSON framing); anything longer is treated as a miss. */
+const MAX_LOGIN_BODY_BYTES = 4096;
+
+/**
+ * True for the browser login request: POST to `<prefix>/dashboard` (or the bare prefix) while the dashboard is
+ * enabled and query tokens are off. Body-free, so adapters can use it as a pre-check.
+ */
+export function isDashboardLoginRequest(method: string, url: URL, config: TarpitConfig): boolean {
+  if (method.toUpperCase() !== 'POST' || !config.dashboardToken || resolveDashboardAllowQueryToken(config)) return false;
+  const sub = adminSubpath(url, normalizeAdminPrefix(config.adminPathPrefix));
+  return sub === '/' || sub === '/dashboard';
+}
+
+/** Reads at most `maxBytes` of a body as UTF-8 text; null when it is longer or unreadable. */
+async function readBoundedText(request: Request, maxBytes: number): Promise<string | null> {
+  const body = request.body;
+  if (!body) return '';
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return null;
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
+/**
+ * Browser login for deployments with query tokens off: a POST carrying the dashboard token (Authorization:
+ * Bearer, a form field `token`, or a JSON body `{"token": "..."}`) sets the HttpOnly tm_auth cookie. A form
+ * post answers 303 to the dashboard, anything else 200. A wrong, missing or oversized token returns null so
+ * the caller serves its ordinary miss (stealth 404): there is no login form and nothing to discover. The body
+ * is read from a clone, leaving the request intact for whatever handles the miss.
+ */
+export async function handleDashboardLogin(request: Request, url: URL, config: TarpitConfig): Promise<Response | null> {
+  const expected = config.dashboardToken;
+  if (!expected || !isDashboardLoginRequest(request.method, url, config)) return null;
+  const prefix = normalizeAdminPrefix(config.adminPathPrefix);
+  const contentType = (request.headers.get('content-type') ?? '').toLowerCase();
+  const isForm = contentType.startsWith('application/x-www-form-urlencoded');
+
+  let presented = extractBearerToken(request);
+  if (!presented) {
+    const declared = Number(request.headers.get('content-length') ?? '0');
+    if (Number.isFinite(declared) && declared > MAX_LOGIN_BODY_BYTES) return null;
+    let text: string | null = null;
+    try {
+      text = await readBoundedText(request.clone(), MAX_LOGIN_BODY_BYTES);
+    } catch {
+      text = null;
+    }
+    if (!text) return null;
+    if (isForm) {
+      presented = new URLSearchParams(text).get('token')?.trim() ?? '';
+    } else {
+      try {
+        const parsed = JSON.parse(text) as unknown;
+        const tok = parsed && typeof parsed === 'object' ? (parsed as { token?: unknown }).token : undefined;
+        presented = typeof tok === 'string' ? tok.trim() : '';
+      } catch {
+        presented = '';
+      }
+    }
+  }
+  if (!presented || !safeTokenEqual(presented, expected)) return null;
+
+  const headers: Record<string, string> = {
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Set-Cookie': authCookie(expected, prefix, url),
+  };
+  if (isForm) {
+    return new Response(null, { status: 303, headers: { ...headers, Location: `${prefix}/dashboard` } });
+  }
+  return new Response(JSON.stringify({ ok: true, dashboard: `${prefix}/dashboard` }), {
+    status: 200,
+    headers: { ...headers, 'Content-Type': 'application/json; charset=utf-8' },
+  });
 }
 
 /**
@@ -271,7 +389,8 @@ export function handleAdminAndSiemRequest(
   }
 
   // Stealth: require configured token; unauthenticated requests get 404 (null) rather than 401/403
-  if (!isAuthorized(request, url, config.dashboardToken)) {
+  const allowQueryToken = resolveDashboardAllowQueryToken(config);
+  if (!isAuthorized(request, url, config.dashboardToken, allowQueryToken)) {
     return null;
   }
 
@@ -286,7 +405,7 @@ export function handleAdminAndSiemRequest(
   };
 
   if (sub === '/' || sub === '/dashboard') {
-    const queryToken = url.searchParams.get('token') ?? '';
+    const queryToken = allowQueryToken ? (url.searchParams.get('token') ?? '') : '';
     const nonce = generateNonce();
     const dashHeaders: Record<string, string> = {
       ...baseHeaders,
@@ -295,8 +414,7 @@ export function handleAdminAndSiemRequest(
     };
     // Swap query token into an HttpOnly SameSite=Strict cookie so feed links & polls don't need raw tokens in URLs
     if (queryToken && config.dashboardToken && safeTokenEqual(queryToken, config.dashboardToken)) {
-      const secureFlag = url.protocol === 'https:' ? '; Secure' : '';
-      dashHeaders['Set-Cookie'] = `tm_auth=${encodeURIComponent(queryToken)}; Path=${prefix}; HttpOnly; SameSite=Strict; Max-Age=28800${secureFlag}`;
+      dashHeaders['Set-Cookie'] = authCookie(queryToken, prefix, url);
     }
     return new Response(renderDashboardHtml(prefix, '', nonce), {
       status: 200,

@@ -173,3 +173,15 @@ node scripts/soak-report.ts https://your-host.example # Summarize a live deploym
 - **Cloudflare Workers dashboard shows only partial traffic:** Without `TARPIT_DO`, `/_tarpit/dashboard` and pull feeds read the answering isolate's in-memory buffer. Bind the optional `TokenMireStateDO` Durable Object (`TARPIT_DO`, see [Installation Guide](./INSTALLATION.md)) for durable global aggregation (`X-TokenMire-State: global`), and/or configure `ALERT_WEBHOOK_URL` and `SIEM_PUSH_URL` for global push delivery.
 - **`npm run doctor` warns about `BASE_TTFB_MS` in `stealth` mode:** Explicitly set timing variables override the `stealth` preset. Remove `BASE_TTFB_MS`, `DRIP_DELAY_MS`, and `DRIP_CHUNKS` from `.env` or `wrangler.toml` when using `TARPIT_MODE=stealth`.
 - **`kubectl` or `aws s3` gets `401` / `403`:** Confirm `TARPIT_SEED` is identical across all isolates (never ephemeral), and for S3 verify the client clock is within 15 minutes of UTC.
+
+---
+
+## Operational Rollout & Proof Runbook
+
+Automated tests and local `workerd` verify protocol correctness, write-amplification bounds (`npm run bench:do -- --assert`), retry/timeout logic, and stealth-404 parity. Before widening a deployment to inline production traffic or automated WAF blocking, run this phased operator checklist:
+
+1. **Days 1 to 7 (Standalone Sensor):** Deploy on a dedicated custom hostname (leave `UPSTREAM_ORIGIN` unset, `TARPIT_MODE=stealth`, `REQUIRE_PERSISTENT_SEED=true`, `AUTH_GATE_MODE=strict`, and leave `EPOCH_REFRESH_COOLDOWN_MIN` unset on Workers). Run `node scripts/soak-report.ts https://your-sensor.example` daily and reconcile Durable Object totals against Cloudflare Workers Logs and billing usage.
+2. **Week 2 (Live SIEM Tenant Verification):** Enable `SIEM_PUSH_URL` in one format (`ocsf`, `ecs`, or `cef`) pointing to a non-production index in Splunk, Microsoft Sentinel, or Elastic. Confirm field parsing and trigger one planted canary (`mint-canary`) plus one BYO honey key to confirm end-to-end alerting.
+3. **Week 3 (IOC Feed in Log-Only Mode):** Subscribe your WAF to `/_tarpit/siem/ioc?min_severity=critical&canary_only=true&ttl_sec=3600` in log-only mode for 7 days to verify zero false positives on shared NAT/CGNAT traffic before enforcing blocks.
+4. **Week 4+ (Optional Inline Pilot):** Only after confirming clean logs, stable DO/KV billing, and WebSocket/`UPSTREAM_TIMEOUT_MS` behavior on a staging route, pilot `UPSTREAM_ORIGIN` on one low-risk app with a rehearsed kill switch (remove the Worker route).
+

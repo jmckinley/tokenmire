@@ -256,13 +256,63 @@ async function runMintCanary(flags: Record<string, string>, env: Record<string, 
   }
 }
 
+function parseWranglerVars(content: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  let inVars = false;
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (line.startsWith('[')) {
+      inVars = line === '[vars]';
+      continue;
+    }
+    if (!inVars) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    let val = line.slice(eq + 1).trim();
+    if (val.startsWith('"') || val.startsWith("'")) {
+      const q = val[0]!;
+      const close = val.indexOf(q, 1);
+      if (close > 0) val = val.slice(1, close);
+    } else {
+      const hash = val.indexOf('#');
+      if (hash >= 0) val = val.slice(0, hash).trim();
+    }
+    out[key] = val;
+  }
+  return out;
+}
+
 async function runDoctor(flags: Record<string, string>): Promise<void> {
-  const envFile = flags.env ? path.resolve(process.cwd(), flags.env) : path.resolve(process.cwd(), '.env');
-  const fileEnv = loadDotEnvIfPresent(envFile);
+  const wranglerFlag = flags.wrangler;
+  const target: 'node' | 'workers' | undefined =
+    flags.target === 'workers' || flags.target === 'node'
+      ? flags.target
+      : wranglerFlag
+        ? 'workers'
+        : undefined;
+
+  let loadedLabel = 'env vars only';
+  let fileEnv: Record<string, string> = {};
+  if (wranglerFlag) {
+    const wranglerPath = wranglerFlag === 'true' ? path.resolve(process.cwd(), 'wrangler.toml') : path.resolve(process.cwd(), wranglerFlag);
+    if (!fs.existsSync(wranglerPath)) {
+      console.error(`Wrangler config not found: ${wranglerPath}`);
+      process.exitCode = 1;
+      return;
+    }
+    fileEnv = parseWranglerVars(fs.readFileSync(wranglerPath, 'utf8'));
+    loadedLabel = `loaded ${path.basename(wranglerPath)} [vars]`;
+  } else {
+    const envFile = flags.env ? path.resolve(process.cwd(), flags.env) : path.resolve(process.cwd(), '.env');
+    fileEnv = loadDotEnvIfPresent(envFile);
+    if (fs.existsSync(envFile)) loadedLabel = `loaded ${path.basename(envFile)}`;
+  }
   const mergedEnv: Record<string, string | undefined> = { ...fileEnv, ...process.env };
 
-  const report = runConfigDoctor(mergedEnv);
-  console.log(`\nTokenMire Config Doctor (${fs.existsSync(envFile) ? `loaded ${path.basename(envFile)}` : 'env vars only'})`);
+  const report = runConfigDoctor(mergedEnv, undefined, target ? { target } : undefined);
+  console.log(`\nTokenMire Config Doctor (${loadedLabel}${target ? `, target=${target}` : ''})`);
   console.log('-----------------------------------------------------------');
   for (const c of report.checks) {
     const icon = c.status === 'pass' ? '[PASS]' : c.status === 'warn' ? '[WARN]' : '[FAIL]';
@@ -383,7 +433,7 @@ if (cmd === 'init') {
 } else {
   console.log('TokenMire CLI — Usage:');
   console.log('  node src/cli.ts init [--non-interactive] [--org acme] [--out .env] [--force]');
-  console.log('  node src/cli.ts doctor [--env .env] [--compare https://your-origin.example/]');
+  console.log('  node src/cli.ts doctor [--env .env] [--wrangler [wrangler.toml]] [--target node|workers] [--compare https://your-origin.example/]');
   console.log('  node src/cli.ts mint-canary --type <mcp|kubeconfig|webhook|s3|env> --label <name> --origin <https://...> [--seed <seed>]');
   console.log('  node src/cli.ts paths --seed <unique-seed> [--org acme] [--per 6] [--rotate 24]');
   console.log('  node src/cli.ts test-alert [--format slack|discord|pagerduty|generic] [--webhook <url> --send]');

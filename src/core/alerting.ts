@@ -1,3 +1,5 @@
+import { fetchWithRetry } from './http-retry.ts';
+import type { RetryOptions } from './http-retry.ts';
 import type {
   AgentAction,
   AlertFormat,
@@ -211,11 +213,13 @@ export class SessionAndAlertManager {
   private readonly sessions = new Map<string, InternalSession>();
   private readonly maxSessions: number;
   private readonly fetchFn: typeof fetch;
+  private readonly retry: RetryOptions | undefined;
   private readonly maxAlertsPerMinute: number;
   private alertWindowMinute = 0;
   private alertsThisMinute = 0;
 
-  constructor(options?: { maxSessions?: number; fetchFn?: typeof fetch; maxAlertsPerMinute?: number }) {
+  constructor(options?: { maxSessions?: number; fetchFn?: typeof fetch; maxAlertsPerMinute?: number; retry?: RetryOptions }) {
+    this.retry = options?.retry;
     this.maxSessions = options?.maxSessions ?? 2000;
     this.fetchFn = options?.fetchFn ?? fetch;
     this.maxAlertsPerMinute = options?.maxAlertsPerMinute ?? 30;
@@ -428,19 +432,16 @@ export class SessionAndAlertManager {
       }
     };
 
-    const payload = formatAlertPayload(config, event);
-    try {
-      const res = await this.fetchFn(config.alertWebhookUrl!, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(5000),
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) rollbackIfUnchanged();
-      return res.ok;
-    } catch {
-      rollbackIfUnchanged();
-      return false;
-    }
+    // One alert = one slot in the per-minute budget however many attempts it takes; the cooldown is rolled
+    // back only after the final failure. Retries make delivery at-least-once (see http-retry.ts).
+    const body = JSON.stringify(formatAlertPayload(config, event));
+    const { ok } = await fetchWithRetry(
+      this.fetchFn,
+      config.alertWebhookUrl!,
+      (signal) => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body }),
+      this.retry,
+    );
+    if (!ok) rollbackIfUnchanged();
+    return ok;
   }
 }

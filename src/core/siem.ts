@@ -1,5 +1,7 @@
 import type { AlertSeverity, AttackerSessionSummary, CanaryArtifact, SiemFormat, TarpitConfig, TarpitEvent } from './types.ts';
 import { createRng, hashString, randHex } from './prng.ts';
+import { fetchWithRetry, SIEM_BREAKER_THRESHOLD } from './http-retry.ts';
+import type { RetryOptions } from './http-retry.ts';
 import {
   MITRE_ATTACK_VERSION,
   MITRE_TACTIC_IDS,
@@ -635,12 +637,32 @@ export class TelemetryStore {
 /**
  * Push-based SIEM forwarder (Splunk HEC, Sentinel DCR, Datadog Logs, Cribl, generic HTTP).
  * Sends every trapped event independently of human Slack/PagerDuty cooldowns.
+ *
+ * A failed push is retried (at most twice, on 5xx / 429 / timeout / network error). After `breakerThreshold`
+ * consecutive failed pushes the breaker opens: every event still gets its one attempt, but nothing is retried
+ * until a push succeeds again, so a dead SIEM never triples outbound requests under a flood.
  */
 export class SiemPushForwarder {
   private readonly fetchFn: typeof fetch;
+  private readonly retry: RetryOptions | undefined;
+  private readonly breakerThreshold: number;
+  private consecutiveFailures = 0;
+  private suppressedRetryPushes = 0;
+  private inFlight = 0;
 
-  constructor(options?: { fetchFn?: typeof fetch }) {
+  constructor(options?: { fetchFn?: typeof fetch; retry?: RetryOptions; breakerThreshold?: number }) {
     this.fetchFn = options?.fetchFn ?? fetch;
+    this.retry = options?.retry;
+    this.breakerThreshold = Math.max(1, Math.floor(options?.breakerThreshold ?? SIEM_BREAKER_THRESHOLD));
+  }
+
+  /** Breaker state, for tests and diagnostics. `open` means pushes are sent once, without retries. */
+  getBreakerState(): { open: boolean; consecutiveFailures: number; suppressedRetryPushes: number } {
+    return {
+      open: this.consecutiveFailures >= this.breakerThreshold,
+      consecutiveFailures: this.consecutiveFailures,
+      suppressedRetryPushes: this.suppressedRetryPushes,
+    };
   }
 
   async push(config: TarpitConfig, event: TarpitEvent): Promise<boolean> {
@@ -669,16 +691,20 @@ export class SiemPushForwarder {
       body = JSON.stringify(event);
     }
 
+    const open = this.consecutiveFailures >= this.breakerThreshold || this.inFlight >= this.breakerThreshold;
+    if (open) this.suppressedRetryPushes++;
+    this.inFlight++;
     try {
-      const res = await this.fetchFn(config.siemPushUrl, {
-        method: 'POST',
-        headers,
-        signal: AbortSignal.timeout(5000),
-        body,
-      });
-      return res.ok;
-    } catch {
-      return false;
+      const { ok } = await fetchWithRetry(
+        this.fetchFn,
+        config.siemPushUrl,
+        (signal) => ({ method: 'POST', headers, signal, body }),
+        open ? { ...this.retry, maxRetries: 0 } : this.retry,
+      );
+      this.consecutiveFailures = ok ? 0 : this.consecutiveFailures + 1;
+      return ok;
+    } finally {
+      this.inFlight = Math.max(0, this.inFlight - 1);
     }
   }
 }

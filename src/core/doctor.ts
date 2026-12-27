@@ -1,5 +1,9 @@
 import { isPlaceholderSeed, isValidHttpHeaderName } from './config.ts';
-import { MAX_KV_WRITES_PER_IP_PER_MIN_LIMIT } from './types.ts';
+import {
+  MAX_KV_WRITES_PER_IP_PER_MIN_LIMIT,
+  UPSTREAM_TIMEOUT_MS_MAX,
+  UPSTREAM_TIMEOUT_MS_MIN,
+} from './types.ts';
 
 export type CheckStatus = 'pass' | 'warn' | 'fail';
 
@@ -154,12 +158,17 @@ export function compareHeadersForMirror(upstreamHeaders: Headers, decoyHeaders: 
   return { suggested, ignored, decoyOnly, mirrorHeadersJson: JSON.stringify(merged) };
 }
 
+export interface DoctorOptions {
+  target?: 'node' | 'workers';
+}
+
 /**
  * Preflight configuration validator for TokenMire deployments.
  */
 export function runConfigDoctor(
   env: Record<string, string | undefined>,
   nodeVersion = typeof process !== 'undefined' && process.versions?.node ? process.versions.node : '22.18.0',
+  options?: DoctorOptions,
 ): DoctorReport {
   const checks: DoctorCheck[] = [];
 
@@ -178,7 +187,14 @@ export function runConfigDoctor(
 
   // 2. TARPIT_SEED strength (uses identical placeholder check as configFromEnv)
   const seed = env.TARPIT_SEED?.trim() ?? '';
-  if (isPlaceholderSeed(seed)) {
+  if (seed === '' && options?.target === 'workers') {
+    checks.push({
+      id: 'tarpit_seed',
+      status: 'warn',
+      message: 'TARPIT_SEED is not in wrangler.toml [vars]; ensure it is configured as a Cloudflare Worker secret.',
+      fix: 'Run `npx wrangler secret put TARPIT_SEED` with a unique random 32+ char value.',
+    });
+  } else if (isPlaceholderSeed(seed)) {
     checks.push({
       id: 'tarpit_seed',
       status: 'fail',
@@ -593,6 +609,56 @@ export function runConfigDoctor(
     });
   }
 
+  // 12d. Workers epoch-refresh drift guard & REQUIRE_PERSISTENT_SEED & DASHBOARD_ALLOW_QUERY_TOKEN
+  if (options?.target === 'workers') {
+    const rawCooldown = env.EPOCH_REFRESH_COOLDOWN_MIN?.trim() ?? '';
+    const parsedCooldown = rawCooldown === '' ? 0 : Number(rawCooldown);
+    if (Number.isFinite(parsedCooldown) && parsedCooldown > 0) {
+      checks.push({
+        id: 'epoch_refresh_workers',
+        status: 'warn',
+        message: `EPOCH_REFRESH_COOLDOWN_MIN="${rawCooldown}" on Workers can cause per-isolate epoch drift after a critical hit.`,
+        fix: 'Remove EPOCH_REFRESH_COOLDOWN_MIN from wrangler.toml (or set it to "0") so every isolate stays on the same path catalog.',
+      });
+    }
+  }
+
+  const reqSeedRaw = env.REQUIRE_PERSISTENT_SEED?.trim().toLowerCase() ?? '';
+  if (['true', '1', 'on', 'yes'].includes(reqSeedRaw)) {
+    checks.push({
+      id: 'require_persistent_seed',
+      status: 'pass',
+      message: 'REQUIRE_PERSISTENT_SEED=true: runtime refuses to generate an ephemeral seed if TARPIT_SEED is missing or placeholder.',
+    });
+  }
+
+  const queryTokRaw = env.DASHBOARD_ALLOW_QUERY_TOKEN?.trim().toLowerCase() ?? '';
+  const queryTokTrue = ['true', '1', 'on', 'yes'].includes(queryTokRaw);
+  const queryTokFalse = ['false', '0', 'off', 'no'].includes(queryTokRaw);
+  if (queryTokRaw !== '' && !queryTokTrue && !queryTokFalse) {
+    checks.push({
+      id: 'dashboard_query_token',
+      status: 'warn',
+      message: `Unrecognized DASHBOARD_ALLOW_QUERY_TOKEN="${env.DASHBOARD_ALLOW_QUERY_TOKEN?.trim()}" (runtime uses mode default).`,
+      fix: 'Set DASHBOARD_ALLOW_QUERY_TOKEN to "true" or "false".',
+    });
+  } else if (queryTokTrue && effectiveGateMode === 'strict') {
+    checks.push({
+      id: 'dashboard_query_token',
+      status: 'warn',
+      message: 'DASHBOARD_ALLOW_QUERY_TOKEN=true under AUTH_GATE_MODE=strict allows ?token= in URLs (leaks into access logs and browser history).',
+      fix: 'Remove DASHBOARD_ALLOW_QUERY_TOKEN (defaults to false under strict) and use Authorization: Bearer or POST /_tarpit/dashboard.',
+    });
+  } else if (queryTokRaw !== '') {
+    checks.push({
+      id: 'dashboard_query_token',
+      status: 'pass',
+      message: queryTokFalse
+        ? 'DASHBOARD_ALLOW_QUERY_TOKEN=false: ?token= query login is disabled (Bearer header, cookie, or POST required).'
+        : 'DASHBOARD_ALLOW_QUERY_TOKEN=true: ?token= query login is enabled.',
+    });
+  }
+
   // 13. Numeric tuning bounds (catch typos, overflows, and TRUSTED_PROXY_HOPS=0)
   const numericBounds: Array<[string, number, number]> = [
     ['BASE_TTFB_MS', 0, 60_000],
@@ -603,6 +669,7 @@ export function runConfigDoctor(
     ['MAX_GLOBAL_CONCURRENT_STREAMS', 1, 10_000],
     ['THROTTLE_AFTER_HITS', 1, 100],
     ['TRUSTED_PROXY_HOPS', 1, 10],
+    ['UPSTREAM_TIMEOUT_MS', UPSTREAM_TIMEOUT_MS_MIN, UPSTREAM_TIMEOUT_MS_MAX],
   ];
   for (const [name, min, max] of numericBounds) {
     const raw = env[name]?.trim() ?? '';
