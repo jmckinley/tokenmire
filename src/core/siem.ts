@@ -476,6 +476,63 @@ export function formatIocBlocklist(
   return ips.join('\n') + (ips.length > 0 ? '\n' : '');
 }
 
+/** CrowdSec LAPI / HTTP-list compatible decision object (strictly passive pull feed). */
+export interface CrowdSecDecision {
+  origin: 'tokenmire';
+  type: 'ban';
+  scope: 'Ip';
+  value: string;
+  duration: string;
+  scenario: string;
+  simulated: false;
+}
+
+/**
+ * CrowdSec-compatible JSON decision feed (/_tarpit/siem/crowdsec). Uses the exact same fail-closed
+ * min_severity, canary_only, and ttl_sec filters as formatIocBlocklist. Default decision duration is
+ * ttlSec when supplied, otherwise 14400s (4 hours).
+ */
+export function formatCrowdSecDecisions(
+  sessions: readonly AttackerSessionSummary[],
+  minSeverity: AlertSeverity = 'medium',
+  eventsByIp?: ReadonlyMap<string, AlertSeverity>,
+  filters: IocFilterOptions = {},
+): CrowdSecDecision[] {
+  const minRank = SEVERITY_RANK[minSeverity];
+  const nowMs = filters.nowMs ?? Date.now();
+  const ttlMs = filters.ttlSec !== undefined && filters.ttlSec > 0 ? filters.ttlSec * 1000 : undefined;
+  const durationSec = filters.ttlSec !== undefined && filters.ttlSec > 0 ? filters.ttlSec : 14_400;
+  const decisions: CrowdSecDecision[] = [];
+  for (const s of sessions) {
+    if (s.ip === 'unknown' || /[\r\n\s]/.test(s.ip)) continue;
+    if (filters.canaryOnly && s.canaryReplays <= 0) continue;
+    if (ttlMs !== undefined) {
+      const last = Date.parse(s.lastSeen);
+      if (!Number.isFinite(last) || nowMs - last > ttlMs) continue;
+    }
+    const hasStaticIndicator = s.indicators.some((i) => !i.startsWith('behavior:'));
+    const fallbackSev: AlertSeverity =
+      s.canaryReplays > 0 || s.credentialAttempts > 0 || hasStaticIndicator || s.hitCount >= 3 || s.labyrinthHits >= 2
+        ? 'critical'
+        : s.labyrinthHits > 0
+          ? 'high'
+          : 'medium';
+    const sev = eventsByIp?.get(s.ip) ?? fallbackSev;
+    if (SEVERITY_RANK[sev] >= minRank) {
+      decisions.push({
+        origin: 'tokenmire',
+        type: 'ban',
+        scope: 'Ip',
+        value: s.ip,
+        duration: `${durationSec}s`,
+        scenario: s.canaryReplays > 0 ? `tokenmire/canary-replay-${sev}` : `tokenmire/ai-honeypot-${sev}`,
+        simulated: false,
+      });
+    }
+  }
+  return decisions;
+}
+
 /** Upper bound accepted for ?ttl_sec= (7 days). */
 export const MAX_IOC_TTL_SEC = 7 * 86_400;
 

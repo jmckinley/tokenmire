@@ -59,6 +59,7 @@ try {
     'tests/fable-chaos-and-soak.test.ts',
     'tests/fable-v131-review.test.ts',
     'tests/v1-4-production-hardening.test.ts',
+    'tests/v1-5-edge-crowdsec.test.ts',
   ]);
 
   runStep('CLI Init (Non-Interactive)', 'node', [

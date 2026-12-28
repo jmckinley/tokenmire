@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>TokenMire v1.3.0: Overview, Relevance, and Competitive Landscape</title>
+<title>TokenMire v1.4+: Overview, Relevance, and Competitive Landscape</title>
 <style>
   @page { size: 1280px 720px; margin: 0; }
   * { box-sizing: border-box; }
@@ -87,16 +87,16 @@
 
 <!-- SLIDE 1: COVER -->
 <section class="slide">
-  <div class="eyebrow">TokenMire v1.3.0 · Product Overview &amp; Competitive Landscape</div>
+  <div class="eyebrow">TokenMire v1.4 · Product Overview &amp; Competitive Landscape</div>
   <div style="margin-top: 44px;">
     <h1>TokenMire: Passive Edge Deception<br/>Built for the AI Agent Era</h1>
     <p class="lead">
-      A free, MIT-licensed, zero-dependency honeypot and tarpit for Cloudflare Workers, Node.js, and Docker. TokenMire slows autonomous offensive AI agents, burns their token budgets on realistic decoys, and sends high-signal MITRE ATT&amp;CK alerts to your SIEM.
+      A free, MIT-licensed, zero-dependency honeypot and tarpit for Cloudflare Workers, Vercel Edge / Deno / Bun, Node.js, and Docker. TokenMire slows autonomous offensive AI agents, burns their token budgets on realistic decoys, and sends high-signal MITRE ATT&amp;CK alerts to your SIEM.
     </p>
     <div style="margin-top: 24px;">
       <span class="pill pill-green">MIT Licensed · $0 Forever</span>
-      <span class="pill pill-blue">512 / 512 Tests (98.1% Cov)</span>
-      <span class="pill pill-amber">Real Cloudflare workerd CI · 7 Red-Team Rounds</span>
+      <span class="pill pill-blue">769 / 769 Tests (99.1% Cov)</span>
+      <span class="pill pill-amber">13/13 Real workerd CI · Docker HEALTHCHECK · 8 Red-Team Rounds</span>
     </div>
   </div>
   <div class="grid-3" style="margin-top: 44px;">
@@ -210,8 +210,8 @@
       <ul>
         <li><strong>Tarpit vs. Silent Canary Mode:</strong> Drip-throttle scanners (with <code>THROTTLE_AFTER_HITS=2</code> and <code>HEAD_MATCH_TTFB=true</code>) or run wire-speed <code>TARPIT_MODE=stealth</code> with zero timing tell.</li>
         <li><strong>Stealth Control Plane:</strong> Unauthenticated probes to <code>/_tarpit/*</code> return a plain <code>404</code> matching normal missing routes.</li>
-        <li><strong>MITRE ATT&amp;CK &amp; Engage:</strong> Every event maps to Enterprise ATT&amp;CK techniques and Engage goals across <strong>ECS 8.11</strong>, <strong>OCSF v1.3</strong>, <strong>CEF</strong>, <strong>STIX 2.1</strong>, <strong>NDJSON</strong>, Canary Watchlists, and fail-closed WAF IOC feeds.</li>
-        <li><strong>Optional Durable Global State:</strong> Bind <code>TARPIT_DO</code> (SQLite Durable Object) for persistent global Workers dashboard/SIEM pulls, plus Slack, Discord, PagerDuty, and Splunk HEC push.</li>
+        <li><strong>MITRE ATT&amp;CK &amp; Engage:</strong> Every event maps to Enterprise ATT&amp;CK techniques and Engage goals across <strong>ECS 8.11</strong>, <strong>OCSF v1.3</strong>, <strong>CEF</strong>, <strong>STIX 2.1</strong>, <strong>NDJSON</strong>, <strong>CrowdSec</strong> decisions, Canary Watchlists, and fail-closed WAF IOC feeds.</li>
+        <li><strong>Alarm-Batched Durable Global State:</strong> Bind <code>TARPIT_DO</code> (SQLite Durable Object) for persistent global Workers feeds with <strong>98.8% storage write reduction</strong> under flood, plus retried Slack, Discord, PagerDuty, and Splunk HEC push.</li>
       </ul>
     </div>
   </div>
@@ -366,10 +366,10 @@
   <div class="eyebrow">06 · Production Proof &amp; Honest Boundaries</div>
   <h2>Verified With Real Clients, Real workerd, and 7 Red-Team Rounds</h2>
   <div class="grid-4" style="margin-bottom: 18px;">
-    <div class="card accent-green"><div class="kpi-lbl">Unit &amp; E2E Tests</div><div class="kpi-val green">512</div><div class="kpi-sub">98.1% line, 98.0% func cov</div></div>
-    <div class="card accent-blue"><div class="kpi-lbl">Real workerd CI</div><div class="kpi-val blue">11 / 11</div><div class="kpi-sub">SQLite DO + KV on Ubuntu</div></div>
-    <div class="card accent-amber"><div class="kpi-lbl">Red-Team Rounds</div><div class="kpi-val amber">7</div><div class="kpi-sub">0 crashes, 0 auth bypasses</div></div>
-    <div class="card accent-green"><div class="kpi-lbl">Real Client Interop</div><div class="kpi-val green">100%</div><div class="kpi-sub">kubectl 1.36 + curl SigV4</div></div>
+    <div class="card accent-green"><div class="kpi-lbl">Unit &amp; E2E Tests</div><div class="kpi-val green">769</div><div class="kpi-sub">99.1% line, 98.3% func cov</div></div>
+    <div class="card accent-blue"><div class="kpi-lbl">Real workerd CI</div><div class="kpi-val blue">13 / 13</div><div class="kpi-sub">SQLite DO alarm + WS proxy</div></div>
+    <div class="card accent-amber"><div class="kpi-lbl">Red-Team Rounds</div><div class="kpi-val amber">8</div><div class="kpi-sub">5/5 realism, 0 bypasses</div></div>
+    <div class="card accent-green"><div class="kpi-lbl">DO Flood Writes</div><div class="kpi-val green">-98.8%</div><div class="kpi-sub">Alarm-batched + Docker CI</div></div>
   </div>
   <div class="grid-2">
     <div class="card">

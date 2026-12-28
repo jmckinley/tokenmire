@@ -13,6 +13,7 @@ import { execFile, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -126,8 +127,9 @@ function freePort(): Promise<number> {
 
 const tomlString = (v: string) => JSON.stringify(v);
 
-function writeWranglerToml(dir: string): string {
+function writeWranglerToml(dir: string, extraVars?: Record<string, string>, filename = 'wrangler.workerd-test.toml'): string {
   const main = path.join(REPO, 'src', 'adapters', 'cloudflare.ts');
+  const mergedVars = { ...VARS, ...(extraVars ?? {}) };
   const lines = [
     'name = "tokenmire-workerd-verify"',
     `main = ${tomlString(main)}`,
@@ -135,7 +137,7 @@ function writeWranglerToml(dir: string): string {
     'compatibility_flags = ["enable_request_signal"]',
     '',
     '[vars]',
-    ...Object.entries(VARS).map(([k, v]) => `${k} = ${tomlString(v)}`),
+    ...Object.entries(mergedVars).map(([k, v]) => `${k} = ${tomlString(v)}`),
     '',
     '[[kv_namespaces]]',
     'binding = "TARPIT_KV"',
@@ -150,7 +152,7 @@ function writeWranglerToml(dir: string): string {
     'new_sqlite_classes = ["TokenMireStateDO"]',
     '',
   ];
-  const file = path.join(dir, 'wrangler.workerd-test.toml');
+  const file = path.join(dir, filename);
   fs.writeFileSync(file, lines.join('\n'), { mode: 0o600 });
   return file;
 }
@@ -492,6 +494,62 @@ async function runSuite(origin: string, tmp: string): Promise<void> {
   });
 }
 
+/** Minimal zero-dependency RFC 6455 WebSocket echo + slow-hang HTTP server for live proxy verification. */
+function startUpstreamWsServer(): Promise<{ port: number; close: () => Promise<void> }> {
+  return new Promise((resolve, reject) => {
+    const srv = http.createServer((req, res) => {
+      if (req.url === '/slow') {
+        // Intentionally never answer so UPSTREAM_TIMEOUT_MS triggers 504
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('upstream-ok');
+    });
+    srv.on('upgrade', (req, socket) => {
+      const key = req.headers['sec-websocket-key'];
+      if (typeof key !== 'string') {
+        socket.destroy();
+        return;
+      }
+      const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\n' +
+          'Upgrade: websocket\r\n' +
+          'Connection: Upgrade\r\n' +
+          `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+      );
+      socket.on('data', (buf: Buffer) => {
+        if (buf.length < 2) return;
+        const opcode = buf[0]! & 0x0f;
+        if (opcode === 0x8) {
+          socket.end(Buffer.from([0x88, 0x00]));
+          return;
+        }
+        const masked = (buf[1]! & 0x80) !== 0;
+        const len = buf[1]! & 0x7f;
+        if (len > 125 || !masked || buf.length < 6 + len) return;
+        const mask = buf.subarray(2, 6);
+        const payload = Buffer.alloc(len);
+        for (let i = 0; i < len; i++) payload[i] = buf[6 + i]! ^ mask[i % 4]!;
+        // Unmasked server text frame echo
+        socket.write(Buffer.concat([Buffer.from([0x81, len]), payload]));
+      });
+    });
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const port = (srv.address() as net.AddressInfo).port;
+      resolve({
+        port,
+        close: () =>
+          new Promise<void>((done) => {
+            srv.close(() => done());
+            srv.closeAllConnections();
+          }),
+      });
+    });
+  });
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------------------------------------
@@ -500,6 +558,8 @@ async function main(): Promise<number> {
   const persist = path.join(tmp, 'persist');
   const logFile = path.join(tmp, 'wrangler.log');
   let child: ChildProcess | undefined;
+  let proxyChild: ChildProcess | undefined;
+  let wsUpstream: { port: number; close: () => Promise<void> } | undefined;
   try {
     const toml = writeWranglerToml(tmp);
     const port = await freePort();
@@ -510,10 +570,81 @@ async function main(): Promise<number> {
     await waitForReady(origin, child, logFile);
     console.log(`workerd ready in ${Date.now() - t0} ms\n`);
     await runSuite(origin, tmp);
+
+    // Check #12: Real workerd SQLite DO alarm() flush + hard restart rehydration
+    await check('SQLite TokenMireStateDO alarm(): burst persists across hard workerd restart', async () => {
+      const admin = { authorization: `Bearer ${VARS.DASHBOARD_TOKEN}` };
+      const envDecoy = buildDecoyCatalog(configFromEnv(VARS)).decoys.find((d) => d.category === 'env_config')!.path;
+      // Fire 3 rapid hits inside one 2s alarm batch window
+      await Promise.all([req(origin, envDecoy), req(origin, envDecoy), req(origin, envDecoy)]);
+      await new Promise((r) => setTimeout(r, 400));
+      const beforeRes = await req(origin, '/_tarpit/api/stats', { headers: admin });
+      expect(beforeRes.status === 200, `pre-restart stats ${beforeRes.status}`);
+      const beforeHits = json<{ totals: { totalHits: number } }>(beforeRes).totals.totalHits;
+      expect(beforeHits >= 3, `pre-restart hits ${beforeHits} >= 3`);
+
+      // Wait > FLUSH_INTERVAL_MS (2000ms) so the real workerd DO alarm() fires and persists tm:state:v1
+      await new Promise((r) => setTimeout(r, 2600));
+      if (child) {
+        await stopWrangler(child);
+        child = undefined;
+      }
+
+      // Boot a fresh workerd process on the exact same --persist-to directory
+      const port2 = await freePort();
+      const origin2 = `http://127.0.0.1:${port2}`;
+      const logFile2 = path.join(tmp, 'wrangler-restart.log');
+      child = startWrangler(port2, toml, persist, logFile2);
+      await waitForReady(origin2, child, logFile2);
+
+      const afterRes = await req(origin2, '/_tarpit/api/stats', { headers: admin });
+      expect(afterRes.status === 200, `post-restart stats ${afterRes.status}`);
+      expect(afterRes.headers.get('x-tokenmire-state') === 'global', `post-restart scope ${afterRes.headers.get('x-tokenmire-state')}`);
+      const afterHits = json<{ totals: { totalHits: number } }>(afterRes).totals.totalHits;
+      expect(afterHits >= beforeHits, `post-restart hits ${afterHits} < pre-restart ${beforeHits}`);
+    });
+
+    // Check #13: Real workerd inline proxy WebSocket echo round-trip + UPSTREAM_TIMEOUT_MS 504
+    await check('Inline proxy (workerd): live WebSocket echo round-trip + UPSTREAM_TIMEOUT_MS 504', async () => {
+      wsUpstream = await startUpstreamWsServer();
+      const proxyToml = writeWranglerToml(
+        tmp,
+        { UPSTREAM_ORIGIN: `http://127.0.0.1:${wsUpstream.port}`, UPSTREAM_TIMEOUT_MS: '1500' },
+        'wrangler-proxy.toml',
+      );
+      const proxyPort = await freePort();
+      const proxyOrigin = `http://127.0.0.1:${proxyPort}`;
+      const proxyLog = path.join(tmp, 'wrangler-proxy.log');
+      proxyChild = startWrangler(proxyPort, proxyToml, path.join(tmp, 'persist-proxy'), proxyLog);
+      await waitForReady(proxyOrigin, proxyChild, proxyLog);
+
+      // 1. Live RFC 6455 WebSocket echo through Cloudflare Worker proxy
+      const echoed = await new Promise<string>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('WebSocket echo timed out')), 8000);
+        const ws = new WebSocket(`ws://127.0.0.1:${proxyPort}/ws`);
+        ws.addEventListener('open', () => ws.send('tokenmire-ws-echo'));
+        ws.addEventListener('message', (ev) => {
+          clearTimeout(timer);
+          ws.close();
+          resolve(String(ev.data));
+        });
+        ws.addEventListener('error', () => {
+          clearTimeout(timer);
+          reject(new Error('WebSocket error'));
+        });
+      });
+      expect(echoed === 'tokenmire-ws-echo', `unexpected ws echo: ${echoed}`);
+
+      // 2. Hung upstream endpoint returns 504 Gateway Timeout
+      const slow = await req(proxyOrigin, '/slow');
+      expect(slow.status === 504, `expected 504 on hung upstream, got ${slow.status}`);
+    });
   } catch (err) {
     results.push({ name: 'harness', ok: false, ms: 0, error: err instanceof Error ? err.message : String(err) });
     console.error(`[FAIL] harness: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
+    if (proxyChild) await stopWrangler(proxyChild);
+    if (wsUpstream) await wsUpstream.close();
     if (child) await stopWrangler(child);
     if (results.some((r) => !r.ok) && fs.existsSync(logFile)) {
       console.log('\n--- wrangler log (tail) ---\n' + fs.readFileSync(logFile, 'utf8').slice(-3000));

@@ -100,8 +100,8 @@ npm run doctor                                   # Preflight config validator (p
 node src/cli.ts doctor --compare https://your-origin.example/   # Diff origin vs decoy response headers
 node src/cli.ts mint-canary --type mcp --label ci-laptop --origin https://your-origin.example > .mcp.json
 npm run dev                                      # Start local server (auto-loads .env)
-npm run verify                                   # Full harness: 764 tests, 90% V8 coverage gate (currently 99.1%), CLI init/doctor
-npm run test:coverage                            # Run the 764 tests with V8 coverage thresholds
+npm run verify                                   # Full harness: 769 tests, 90% V8 coverage gate (currently 99.1%), CLI init/doctor
+npm run test:coverage                            # Run the 769 tests with V8 coverage thresholds
 npm run bench:do -- --assert                     # Deterministic DO/KV flood write-amplification benchmark
 npm run verify:workerd                           # Run the Cloudflare adapter on real workerd (wrangler dev --local) and test it end to end
 node src/cli.ts paths --seed <seed> --org acme   # Preview polymorphic decoy catalog
@@ -114,9 +114,9 @@ node scripts/soak-report.ts https://your-host.example # One-shot summary of a li
 
 ## Contributing, Decks & Videos
 * **Want to contribute?** See [CONTRIBUTING.md](./CONTRIBUTING.md) for the codebase map and enhancement ideas (Vercel/Fastly adapters, Durable Object centralized dashboard, CrowdSec feeds).
-* **Product Overview & Competitive Comparison Deck (8 Slides, PDF):** [TokenMire-Overview-Deck.pdf](https://github.com/jmckinley/tokenmire/releases/download/v1.3.1/TokenMire-Overview-Deck.pdf) ([local copy](./docs/TokenMire-Overview-Deck.pdf))
-* **Product Overview + 5 Live Attacks Video (v1.3.1, 7m12s, 1080p):** [TokenMire-Overview-and-Demo.mp4](https://github.com/jmckinley/tokenmire/releases/download/v1.3.1/TokenMire-Overview-and-Demo.mp4)
-* **Live Attack Walkthrough Video (v1.3.1, 5 Scenarios, 1080p):** [TokenMire-Live-Demo.mp4](https://github.com/jmckinley/tokenmire/releases/download/v1.3.1/TokenMire-Live-Demo.mp4)
+* **Product Overview & Competitive Comparison Deck (8 Slides, PDF):** [TokenMire-Overview-Deck.pdf](https://github.com/jmckinley/tokenmire/releases/download/v1.4.0/TokenMire-Overview-Deck.pdf) ([local copy](./docs/TokenMire-Overview-Deck.pdf))
+* **Product Overview + 5 Live Attacks Video (v1.4.0, 7m12s, 1080p):** [TokenMire-Overview-and-Demo.mp4](https://github.com/jmckinley/tokenmire/releases/download/v1.4.0/TokenMire-Overview-and-Demo.mp4)
+* **Live Attack Walkthrough Video (v1.4.0, 5 Scenarios, 1080p):** [TokenMire-Live-Demo.mp4](https://github.com/jmckinley/tokenmire/releases/download/v1.4.0/TokenMire-Live-Demo.mp4)
 * **Red-Team Summary PDF (v1.2.0, 7 Rounds):** [TokenMire-RedTeam-Deck.pdf](https://github.com/jmckinley/tokenmire/releases/download/v1.2.0/TokenMire-RedTeam-Deck.pdf)
 * **Live Attack Case Study PDF:** [TokenMire-Live-Attack-Deck.pdf](https://github.com/jmckinley/tokenmire/releases/download/v1.2.0/TokenMire-Live-Attack-Deck.pdf)
 * **3-Min Red-Team Narrated Video:** [TokenMire-RedTeam-Deck.mp4](https://github.com/jmckinley/tokenmire/releases/download/v1.2.0/TokenMire-RedTeam-Deck.mp4)

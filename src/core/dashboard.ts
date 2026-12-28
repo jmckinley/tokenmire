@@ -1,6 +1,7 @@
 import {
   formatCanaryFeed,
   formatCefFeed,
+  formatCrowdSecDecisions,
   formatEcsNdjson,
   formatIocBlocklist,
   parseIocQuery,
@@ -255,6 +256,7 @@ const GLOBAL_STATE_SUBPATHS: ReadonlySet<string> = new Set([
   '/siem/ocsf',
   '/siem/stix',
   '/siem/ioc',
+  '/siem/crowdsec',
 ]);
 
 /**
@@ -522,6 +524,30 @@ export function handleAdminAndSiemRequest(
         'Content-Type': 'text/plain; charset=utf-8',
       },
     });
+  }
+
+  if (sub === '/siem/crowdsec') {
+    const parsed = parseIocQuery(url.searchParams);
+    if (!parsed.ok) {
+      return new Response(JSON.stringify({ error: parsed.error, message: parsed.message }), {
+        status: 400,
+        headers: {
+          ...baseHeaders,
+          'Content-Type': 'application/json; charset=utf-8',
+        },
+      });
+    }
+    const { minSeverity, filters } = parsed;
+    return new Response(
+      JSON.stringify(formatCrowdSecDecisions(resolveSessions(), minSeverity, telemetry.getMaxSeverityMap(), { ...filters, nowMs }), null, 2),
+      {
+        status: 200,
+        headers: {
+          ...baseHeaders,
+          'Content-Type': 'application/json; charset=utf-8',
+        },
+      },
+    );
   }
 
   return null;
