@@ -9,6 +9,11 @@ import type { TarpitConfig, TarpitEvent } from '../core/types.ts';
 
 export interface EdgeExecutionContext {
   waitUntil?(promise: Promise<unknown>): void;
+  /**
+   * Socket peer address supplied by the host runtime (Deno: `info.remoteAddr.hostname`, Bun:
+   * `server.requestIP(req)?.address`). Used whenever no trusted proxy header applies.
+   */
+  remoteAddress?: string;
 }
 
 export interface EdgeAdapterOptions {
@@ -24,6 +29,8 @@ export interface EdgeAdapterOptions {
   middlewareMode?: boolean;
 }
 
+type TrustedProxyDefault = 'none' | 'xff' | 'cloudflare';
+
 function isTarpitConfig(v: TarpitConfig | Record<string, string | undefined>): v is TarpitConfig {
   return typeof (v as TarpitConfig).seed === 'string' && typeof (v as TarpitConfig).rotationWindowHours === 'number';
 }
@@ -38,6 +45,17 @@ export function createEdgeHandler(
   envOrConfig: TarpitConfig | Record<string, string | undefined>,
   options: EdgeAdapterOptions = {},
 ): (request: Request, ctx?: EdgeExecutionContext) => Promise<Response | null> {
+  // Generic runtimes (Deno Deploy, Bun, Fastly, self-hosted) may face the internet directly, where any client
+  // can write X-Forwarded-For. Trusting it by default would let an attacker plant arbitrary IPs (a victim, a
+  // CDN, 8.8.8.8) into the CrowdSec / IOC ban feeds. Default to 'none'; opt in with TRUSTED_PROXY=xff.
+  return buildEdgeHandler(envOrConfig, options, 'none');
+}
+
+function buildEdgeHandler(
+  envOrConfig: TarpitConfig | Record<string, string | undefined>,
+  options: EdgeAdapterOptions,
+  trustedProxyDefault: TrustedProxyDefault,
+): (request: Request, ctx?: EdgeExecutionContext) => Promise<Response | null> {
   const middlewareMode = options.middlewareMode ?? true;
   let engine: TarpitEngine | null = null;
   let seedDisabled = false;
@@ -47,17 +65,23 @@ export function createEdgeHandler(
       ? envOrConfig
       : configFromEnv({
           ...envOrConfig,
-          // Default to xff on generic edge proxies unless explicitly configured
-          TRUSTED_PROXY: envOrConfig.TRUSTED_PROXY ?? 'xff',
+          TRUSTED_PROXY: envOrConfig.TRUSTED_PROXY ?? trustedProxyDefault,
           // Disable per-isolate epoch drift on stateless multi-isolate edge runtimes unless explicitly set > 0
           EPOCH_REFRESH_COOLDOWN_MIN: envOrConfig.EPOCH_REFRESH_COOLDOWN_MIN ?? '0',
         });
     engine = new TarpitEngine(baseCfg, {
       fetchFn: options.fetchFn,
       standalone: !middlewareMode,
+      // A host hook must never break the trap: a synchronous throw here would otherwise abort engine.handle()
+      // and the catch below would fail the decoy hit open to the real app.
       onEvent(event, waitUntil) {
         if (!options.onEvent) return;
-        const p = Promise.resolve(options.onEvent(event)).catch(() => undefined);
+        let p: Promise<unknown>;
+        try {
+          p = Promise.resolve(options.onEvent(event)).catch(() => undefined);
+        } catch {
+          return;
+        }
         if (waitUntil) waitUntil(p);
       },
     });
@@ -75,8 +99,18 @@ export function createEdgeHandler(
       return middlewareMode ? null : new Response('Service Unavailable', { status: 503 });
     }
     try {
+      const hostWaitUntil = typeof ctx?.waitUntil === 'function' ? ctx.waitUntil.bind(ctx) : undefined;
       const result = await engine.handle(request, {
-        waitUntil: ctx?.waitUntil ? (p) => ctx.waitUntil!(p) : undefined,
+        waitUntil: hostWaitUntil
+          ? (p) => {
+              try {
+                hostWaitUntil(p);
+              } catch {
+                // Host rejected the background task (e.g. after the response was committed): drop it
+              }
+            }
+          : undefined,
+        remoteAddress: typeof ctx?.remoteAddress === 'string' ? ctx.remoteAddress : undefined,
       });
       return result.response ?? null;
     } catch (err) {
@@ -89,12 +123,13 @@ export function createEdgeHandler(
 /**
  * Convenience wrapper for Vercel Edge Middleware (`middleware.ts`):
  * returns `Response` on trap/admin hits and `undefined` on pass-through so Vercel forwards to the origin.
+ * Vercel's edge overwrites client-supplied X-Forwarded-For, so TRUSTED_PROXY defaults to 'xff' here only.
  */
 export function createVercelEdgeMiddleware(
   envOrConfig: TarpitConfig | Record<string, string | undefined>,
   options: EdgeAdapterOptions = {},
 ): (request: Request, event?: EdgeExecutionContext) => Promise<Response | undefined> {
-  const handler = createEdgeHandler(envOrConfig, { ...options, middlewareMode: options.middlewareMode ?? true });
+  const handler = buildEdgeHandler(envOrConfig, { ...options, middlewareMode: options.middlewareMode ?? true }, 'xff');
   return async (request: Request, event?: EdgeExecutionContext): Promise<Response | undefined> => {
     const res = await handler(request, event);
     return res ?? undefined;

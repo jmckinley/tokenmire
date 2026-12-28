@@ -26,6 +26,7 @@ import { k8sServiceAccountToken } from '../src/core/k8s-lure.ts';
 import { lureIndexFor } from '../src/core/lure-paths.ts';
 import { buildDecoyCatalog, getWindowId, makeLabyrinthHopUrl } from '../src/core/path-generator.ts';
 import { plantedCanaryPath } from '../src/core/planted-canaries.ts';
+import { FLUSH_INTERVAL_MS } from '../src/core/state-persist.ts';
 
 const execFileAsync = promisify(execFile);
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -175,7 +176,7 @@ function startWrangler(port: number, toml: string, persistDir: string, logFile: 
   return child;
 }
 
-async function stopWrangler(child: ChildProcess): Promise<void> {
+async function stopWrangler(child: ChildProcess, opts: { hard?: boolean } = {}): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return;
   const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
   const kill = (sig: NodeJS.Signals) => {
@@ -186,6 +187,12 @@ async function stopWrangler(child: ChildProcess): Promise<void> {
       // already gone
     }
   };
+  if (opts.hard) {
+    // Crash-style stop: no graceful shutdown, so nothing gets a chance to flush on the way out
+    kill('SIGKILL');
+    await Promise.race([exited, new Promise((r) => setTimeout(r, 5000))]);
+    return;
+  }
   kill('SIGTERM');
   const timedOut = await Promise.race([exited.then(() => false), new Promise<boolean>((r) => setTimeout(() => r(true), 5000))]);
   if (timedOut) {
@@ -494,9 +501,79 @@ async function runSuite(origin: string, tmp: string): Promise<void> {
   });
 }
 
+/**
+ * Incremental RFC 6455 server-side frame parser. Buffers across TCP reads (a frame may be split or several may
+ * be coalesced), supports 7/16/64-bit payload lengths, unmasks client frames and rejects unmasked ones (1002).
+ * Returns the complete frames consumed and the unconsumed remainder.
+ */
+export function parseClientFrames(buf: Buffer): {
+  frames: { fin: boolean; opcode: number; payload: Buffer }[];
+  rest: Buffer;
+  protocolError?: string;
+} {
+  const frames: { fin: boolean; opcode: number; payload: Buffer }[] = [];
+  let off = 0;
+  while (buf.length - off >= 2) {
+    const b0 = buf[off]!;
+    const b1 = buf[off + 1]!;
+    if ((b0 & 0x70) !== 0) return { frames, rest: buf.subarray(off), protocolError: 'RSV bits set without extension' };
+    if ((b1 & 0x80) === 0) return { frames, rest: buf.subarray(off), protocolError: 'client frame not masked' };
+    let len = b1 & 0x7f;
+    let hdr = 2;
+    if (len === 126) {
+      if (buf.length - off < 4) break;
+      len = buf.readUInt16BE(off + 2);
+      hdr = 4;
+    } else if (len === 127) {
+      if (buf.length - off < 10) break;
+      const big = buf.readBigUInt64BE(off + 2);
+      if (big > BigInt(WS_MAX_PAYLOAD)) return { frames, rest: buf.subarray(off), protocolError: 'payload too large' };
+      len = Number(big);
+      hdr = 10;
+    }
+    if (len > WS_MAX_PAYLOAD) return { frames, rest: buf.subarray(off), protocolError: 'payload too large' };
+    const opcode = b0 & 0x0f;
+    if (opcode >= 0x8 && (len > 125 || (b0 & 0x80) === 0)) {
+      return { frames, rest: buf.subarray(off), protocolError: 'invalid control frame' };
+    }
+    if (buf.length - off < hdr + 4 + len) break;
+    const mask = buf.subarray(off + hdr, off + hdr + 4);
+    const payload = Buffer.alloc(len);
+    for (let i = 0; i < len; i++) payload[i] = buf[off + hdr + 4 + i]! ^ mask[i % 4]!;
+    frames.push({ fin: (b0 & 0x80) !== 0, opcode, payload });
+    off += hdr + 4 + len;
+  }
+  return { frames, rest: buf.subarray(off) };
+}
+
+const WS_MAX_PAYLOAD = 1 << 20;
+
+/** Unmasked server frame (FIN set) with the right 7/16/64-bit length encoding. */
+export function encodeServerFrame(opcode: number, payload: Buffer): Buffer {
+  const len = payload.length;
+  let head: Buffer;
+  if (len < 126) {
+    head = Buffer.from([0x80 | opcode, len]);
+  } else if (len < 65_536) {
+    head = Buffer.alloc(4);
+    head[0] = 0x80 | opcode;
+    head[1] = 126;
+    head.writeUInt16BE(len, 2);
+  } else {
+    head = Buffer.alloc(10);
+    head[0] = 0x80 | opcode;
+    head[1] = 127;
+    head.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([head, payload]);
+}
+
 /** Minimal zero-dependency RFC 6455 WebSocket echo + slow-hang HTTP server for live proxy verification. */
 function startUpstreamWsServer(): Promise<{ port: number; close: () => Promise<void> }> {
   return new Promise((resolve, reject) => {
+    // Upgraded and hung sockets are not all tracked by closeAllConnections(): track and destroy them ourselves
+    // so close() can never hang the harness.
+    const sockets = new Set<net.Socket>();
     const srv = http.createServer((req, res) => {
       if (req.url === '/slow') {
         // Intentionally never answer so UPSTREAM_TIMEOUT_MS triggers 504
@@ -505,10 +582,19 @@ function startUpstreamWsServer(): Promise<{ port: number; close: () => Promise<v
       res.writeHead(200, { 'content-type': 'text/plain' });
       res.end('upstream-ok');
     });
-    srv.on('upgrade', (req, socket) => {
+    srv.on('connection', (socket: net.Socket) => {
+      sockets.add(socket);
+      socket.once('close', () => sockets.delete(socket));
+    });
+    srv.on('upgrade', (req, socket: net.Socket, head: Buffer) => {
+      socket.on('error', () => socket.destroy());
       const key = req.headers['sec-websocket-key'];
-      if (typeof key !== 'string') {
-        socket.destroy();
+      if (
+        typeof key !== 'string' ||
+        !/^[A-Za-z0-9+/]{22}==$/.test(key) ||
+        (req.headers.upgrade ?? '').toLowerCase() !== 'websocket'
+      ) {
+        socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
         return;
       }
       const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
@@ -518,22 +604,60 @@ function startUpstreamWsServer(): Promise<{ port: number; close: () => Promise<v
           'Connection: Upgrade\r\n' +
           `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
       );
-      socket.on('data', (buf: Buffer) => {
-        if (buf.length < 2) return;
-        const opcode = buf[0]! & 0x0f;
-        if (opcode === 0x8) {
-          socket.end(Buffer.from([0x88, 0x00]));
-          return;
+      let pending: Buffer = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
+      let fragments: Buffer[] = [];
+      let fragOpcode = 0;
+      let closed = false;
+      const closeWith = (code: number) => {
+        if (closed) return;
+        closed = true;
+        const body = Buffer.alloc(2);
+        body.writeUInt16BE(code, 0);
+        socket.end(encodeServerFrame(0x8, body));
+      };
+      const onData = (chunk: Buffer) => {
+        if (closed) return;
+        pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+        const { frames, rest, protocolError } = parseClientFrames(pending);
+        pending = Buffer.from(rest);
+        for (const f of frames) {
+          if (closed) return;
+          if (f.opcode === 0x8) {
+            // Echo the client's status code (or an empty close) and finish the closing handshake
+            closed = true;
+            socket.end(encodeServerFrame(0x8, f.payload.subarray(0, 2)));
+            return;
+          }
+          if (f.opcode === 0x9) {
+            socket.write(encodeServerFrame(0xa, f.payload));
+            continue;
+          }
+          if (f.opcode === 0xa) continue;
+          if (f.opcode === 0x0) {
+            if (!fragOpcode) return closeWith(1002);
+            fragments.push(f.payload);
+          } else if (f.opcode === 0x1 || f.opcode === 0x2) {
+            if (fragOpcode) return closeWith(1002);
+            fragOpcode = f.opcode;
+            fragments = [f.payload];
+          } else {
+            return closeWith(1002);
+          }
+          if (f.fin) {
+            const msg = Buffer.concat(fragments);
+            socket.write(encodeServerFrame(fragOpcode, msg));
+            fragments = [];
+            fragOpcode = 0;
+          }
         }
-        const masked = (buf[1]! & 0x80) !== 0;
-        const len = buf[1]! & 0x7f;
-        if (len > 125 || !masked || buf.length < 6 + len) return;
-        const mask = buf.subarray(2, 6);
-        const payload = Buffer.alloc(len);
-        for (let i = 0; i < len; i++) payload[i] = buf[6 + i]! ^ mask[i % 4]!;
-        // Unmasked server text frame echo
-        socket.write(Buffer.concat([Buffer.from([0x81, len]), payload]));
-      });
+        if (protocolError) closeWith(1002);
+      };
+      socket.on('data', onData);
+      if (pending.length) {
+        const first = pending;
+        pending = Buffer.alloc(0);
+        onData(first);
+      }
     });
     srv.once('error', reject);
     srv.listen(0, '127.0.0.1', () => {
@@ -544,10 +668,28 @@ function startUpstreamWsServer(): Promise<{ port: number; close: () => Promise<v
           new Promise<void>((done) => {
             srv.close(() => done());
             srv.closeAllConnections();
+            for (const s of sockets) s.destroy();
+            sockets.clear();
           }),
       });
     });
   });
+}
+
+/** Polls the admin stats endpoint until totalHits >= min (DO ingests ride waitUntil, so they land async). */
+async function waitForHits(origin: string, min: number, timeoutMs = 10_000): Promise<number> {
+  const admin = { authorization: `Bearer ${VARS.DASHBOARD_TOKEN}` };
+  const deadline = Date.now() + timeoutMs;
+  let last = -1;
+  while (Date.now() < deadline) {
+    const r = await req(origin, '/_tarpit/api/stats', { headers: admin });
+    if (r.status === 200) {
+      last = json<{ totals: { totalHits: number } }>(r).totals.totalHits;
+      if (last >= min) return last;
+    }
+    await new Promise((res) => setTimeout(res, 150));
+  }
+  throw new Error(`stats totalHits ${last} never reached ${min} within ${timeoutMs} ms`);
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -560,6 +702,7 @@ async function main(): Promise<number> {
   let child: ChildProcess | undefined;
   let proxyChild: ChildProcess | undefined;
   let wsUpstream: { port: number; close: () => Promise<void> } | undefined;
+  const extraLogs: string[] = [];
   try {
     const toml = writeWranglerToml(tmp);
     const port = await freePort();
@@ -571,29 +714,35 @@ async function main(): Promise<number> {
     console.log(`workerd ready in ${Date.now() - t0} ms\n`);
     await runSuite(origin, tmp);
 
-    // Check #12: Real workerd SQLite DO alarm() flush + hard restart rehydration
+    // Check #12: Real workerd SQLite DO alarm() flush + HARD (SIGKILL) restart rehydration
     await check('SQLite TokenMireStateDO alarm(): burst persists across hard workerd restart', async () => {
       const admin = { authorization: `Bearer ${VARS.DASHBOARD_TOKEN}` };
       const envDecoy = buildDecoyCatalog(configFromEnv(VARS)).decoys.find((d) => d.category === 'env_config')!.path;
-      // Fire 3 rapid hits inside one 2s alarm batch window
-      await Promise.all([req(origin, envDecoy), req(origin, envDecoy), req(origin, envDecoy)]);
-      await new Promise((r) => setTimeout(r, 400));
-      const beforeRes = await req(origin, '/_tarpit/api/stats', { headers: admin });
-      expect(beforeRes.status === 200, `pre-restart stats ${beforeRes.status}`);
-      const beforeHits = json<{ totals: { totalHits: number } }>(beforeRes).totals.totalHits;
-      expect(beforeHits >= 3, `pre-restart hits ${beforeHits} >= 3`);
+      // Baseline first: the suite above already recorded hits, so ">= 3" alone would prove nothing
+      const baseRes = await req(origin, '/_tarpit/api/stats', { headers: admin });
+      expect(baseRes.status === 200, `baseline stats ${baseRes.status}`);
+      const baseline = json<{ totals: { totalHits: number } }>(baseRes).totals.totalHits;
 
-      // Wait > FLUSH_INTERVAL_MS (2000ms) so the real workerd DO alarm() fires and persists tm:state:v1
-      await new Promise((r) => setTimeout(r, 2600));
+      // Fire 3 rapid hits inside one alarm batch window, then wait (poll, not a fixed sleep) until the DO has
+      // ingested all of them; a fixed sleep raced the waitUntil ingests and could under-count.
+      const burst = await Promise.all([req(origin, envDecoy), req(origin, envDecoy), req(origin, envDecoy)]);
+      expect(burst.every((r) => r.status === 200), `burst statuses ${burst.map((r) => r.status).join(',')}`);
+      const beforeHits = await waitForHits(origin, baseline + 3);
+
+      // Wait > FLUSH_INTERVAL_MS after the last ingest so the real workerd DO alarm() fires and persists
+      // tm:state:v1, then SIGKILL (no graceful shutdown) so only what the alarm already wrote can survive.
+      await new Promise((r) => setTimeout(r, FLUSH_INTERVAL_MS + 1500));
       if (child) {
-        await stopWrangler(child);
+        const dying = child;
         child = undefined;
+        await stopWrangler(dying, { hard: true });
       }
 
       // Boot a fresh workerd process on the exact same --persist-to directory
       const port2 = await freePort();
       const origin2 = `http://127.0.0.1:${port2}`;
       const logFile2 = path.join(tmp, 'wrangler-restart.log');
+      extraLogs.push(logFile2);
       child = startWrangler(port2, toml, persist, logFile2);
       await waitForReady(origin2, child, logFile2);
 
@@ -601,7 +750,8 @@ async function main(): Promise<number> {
       expect(afterRes.status === 200, `post-restart stats ${afterRes.status}`);
       expect(afterRes.headers.get('x-tokenmire-state') === 'global', `post-restart scope ${afterRes.headers.get('x-tokenmire-state')}`);
       const afterHits = json<{ totals: { totalHits: number } }>(afterRes).totals.totalHits;
-      expect(afterHits >= beforeHits, `post-restart hits ${afterHits} < pre-restart ${beforeHits}`);
+      expect(afterHits >= beforeHits, `post-restart hits ${afterHits} < pre-restart ${beforeHits} (alarm flush lost)`);
+      expect(afterHits >= baseline + 3, `post-restart hits ${afterHits} lost part of the burst (baseline ${baseline})`);
     });
 
     // Check #13: Real workerd inline proxy WebSocket echo round-trip + UPSTREAM_TIMEOUT_MS 504
@@ -615,39 +765,70 @@ async function main(): Promise<number> {
       const proxyPort = await freePort();
       const proxyOrigin = `http://127.0.0.1:${proxyPort}`;
       const proxyLog = path.join(tmp, 'wrangler-proxy.log');
+      extraLogs.push(proxyLog);
       proxyChild = startWrangler(proxyPort, proxyToml, path.join(tmp, 'persist-proxy'), proxyLog);
       await waitForReady(proxyOrigin, proxyChild, proxyLog);
 
       // 1. Live RFC 6455 WebSocket echo through Cloudflare Worker proxy
-      const echoed = await new Promise<string>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('WebSocket echo timed out')), 8000);
+      // Small (7-bit) and medium (16-bit length) frames both round-trip; the socket is always closed, even on
+      // timeout or error, so a failed check cannot leave a handle keeping the harness alive.
+      const medium = 'm'.repeat(300);
+      const echoed = await new Promise<string[]>((resolve, reject) => {
+        const got: string[] = [];
         const ws = new WebSocket(`ws://127.0.0.1:${proxyPort}/ws`);
-        ws.addEventListener('open', () => ws.send('tokenmire-ws-echo'));
-        ws.addEventListener('message', (ev) => {
+        const finish = (err?: Error) => {
           clearTimeout(timer);
-          ws.close();
-          resolve(String(ev.data));
+          try {
+            ws.close();
+          } catch {
+            // already closing
+          }
+          if (err) reject(err);
+          else resolve(got);
+        };
+        const timer = setTimeout(() => finish(new Error(`WebSocket echo timed out (got ${got.length}/2)`)), 8000);
+        ws.addEventListener('open', () => {
+          ws.send('tokenmire-ws-echo');
+          ws.send(medium);
         });
-        ws.addEventListener('error', () => {
-          clearTimeout(timer);
-          reject(new Error('WebSocket error'));
+        ws.addEventListener('message', (ev) => {
+          got.push(String(ev.data));
+          if (got.length === 2) finish();
+        });
+        ws.addEventListener('error', () => finish(new Error('WebSocket error')));
+        ws.addEventListener('close', (ev) => {
+          if (got.length < 2) finish(new Error(`WebSocket closed early (code ${ev.code})`));
         });
       });
-      expect(echoed === 'tokenmire-ws-echo', `unexpected ws echo: ${echoed}`);
+      expect(echoed[0] === 'tokenmire-ws-echo', `unexpected ws echo: ${echoed[0]}`);
+      expect(echoed[1] === medium, `16-bit frame echo mismatch (len ${echoed[1]?.length})`);
 
       // 2. Hung upstream endpoint returns 504 Gateway Timeout
+      const t504 = Date.now();
       const slow = await req(proxyOrigin, '/slow');
+      const waited = Date.now() - t504;
       expect(slow.status === 504, `expected 504 on hung upstream, got ${slow.status}`);
+      expect(waited >= 1000 && waited < 15_000, `504 after ${waited} ms, expected ~UPSTREAM_TIMEOUT_MS (1500)`);
     });
   } catch (err) {
     results.push({ name: 'harness', ok: false, ms: 0, error: err instanceof Error ? err.message : String(err) });
     console.error(`[FAIL] harness: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
-    if (proxyChild) await stopWrangler(proxyChild);
-    if (wsUpstream) await wsUpstream.close();
-    if (child) await stopWrangler(child);
-    if (results.some((r) => !r.ok) && fs.existsSync(logFile)) {
-      console.log('\n--- wrangler log (tail) ---\n' + fs.readFileSync(logFile, 'utf8').slice(-3000));
+    // Each teardown step is isolated so one failure cannot skip the others (or leak a workerd process group)
+    const safely = async (fn: () => Promise<void>) => {
+      try {
+        await fn();
+      } catch (err) {
+        console.error(`[teardown] ${err instanceof Error ? err.message : String(err)}`);
+      }
+    };
+    if (proxyChild) await safely(() => stopWrangler(proxyChild!));
+    if (wsUpstream) await safely(() => wsUpstream!.close());
+    if (child) await safely(() => stopWrangler(child!));
+    if (results.some((r) => !r.ok)) {
+      for (const f of [logFile, ...extraLogs]) {
+        if (fs.existsSync(f)) console.log(`\n--- ${path.basename(f)} (tail) ---\n` + fs.readFileSync(f, 'utf8').slice(-3000));
+      }
     }
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -660,4 +841,7 @@ async function main(): Promise<number> {
   return passed === results.length && results.length > 0 ? 0 : 1;
 }
 
-process.exitCode = await main();
+// Run only when executed directly, so tests can import the RFC 6455 frame helpers without booting workerd
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = await main();
+}

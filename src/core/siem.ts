@@ -1,6 +1,7 @@
 import type { AlertSeverity, AttackerSessionSummary, CanaryArtifact, SiemFormat, TarpitConfig, TarpitEvent } from './types.ts';
 import { createRng, hashString, randHex } from './prng.ts';
 import { fetchWithRetry, SIEM_BREAKER_THRESHOLD } from './http-retry.ts';
+import { isValidIp } from './client-ip.ts';
 import type { RetryOptions } from './http-retry.ts';
 import {
   MITRE_ATTACK_VERSION,
@@ -441,6 +442,19 @@ export interface IocFilterOptions {
 }
 
 /**
+ * Only a strict IPv4 / IPv6 literal may enter an automated ban feed: rejects 'unknown', CR/LF/NUL and other
+ * control characters, hostnames, CIDRs and anything a corrupted or restored global snapshot might carry.
+ */
+function isFeedableIp(ip: unknown): ip is string {
+  return typeof ip === 'string' && isValidIp(ip);
+}
+
+/** ttlSec honoured only as an integer in 1..MAX_IOC_TTL_SEC (direct callers bypass parseIocQuery). */
+function validTtlSec(ttlSec: number | undefined): number | undefined {
+  return ttlSec !== undefined && Number.isInteger(ttlSec) && ttlSec >= 1 && ttlSec <= MAX_IOC_TTL_SEC ? ttlSec : undefined;
+}
+
+/**
  * Newline-separated attacker IPs for WAF / firewall pull blocklists. Strictly passive: the operator's tooling
  * pulls this feed; TokenMire never pushes a block anywhere.
  */
@@ -452,10 +466,12 @@ export function formatIocBlocklist(
 ): string {
   const minRank = SEVERITY_RANK[minSeverity];
   const nowMs = filters.nowMs ?? Date.now();
-  const ttlMs = filters.ttlSec !== undefined && filters.ttlSec > 0 ? filters.ttlSec * 1000 : undefined;
+  const ttlSec = validTtlSec(filters.ttlSec);
+  const ttlMs = ttlSec !== undefined ? ttlSec * 1000 : undefined;
   const ips: string[] = [];
+  const seen = new Set<string>();
   for (const s of sessions) {
-    if (s.ip === 'unknown') continue;
+    if (!isFeedableIp(s.ip) || seen.has(s.ip)) continue;
     if (filters.canaryOnly && s.canaryReplays <= 0) continue;
     if (ttlMs !== undefined) {
       const last = Date.parse(s.lastSeen);
@@ -470,6 +486,7 @@ export function formatIocBlocklist(
           : 'medium';
     const sev = eventsByIp?.get(s.ip) ?? fallbackSev;
     if (SEVERITY_RANK[sev] >= minRank) {
+      seen.add(s.ip);
       ips.push(s.ip);
     }
   }
@@ -500,11 +517,13 @@ export function formatCrowdSecDecisions(
 ): CrowdSecDecision[] {
   const minRank = SEVERITY_RANK[minSeverity];
   const nowMs = filters.nowMs ?? Date.now();
-  const ttlMs = filters.ttlSec !== undefined && filters.ttlSec > 0 ? filters.ttlSec * 1000 : undefined;
-  const durationSec = filters.ttlSec !== undefined && filters.ttlSec > 0 ? filters.ttlSec : 14_400;
+  const ttlSec = validTtlSec(filters.ttlSec);
+  const ttlMs = ttlSec !== undefined ? ttlSec * 1000 : undefined;
+  const durationSec = ttlSec ?? 14_400;
+  const seen = new Set<string>();
   const decisions: CrowdSecDecision[] = [];
   for (const s of sessions) {
-    if (s.ip === 'unknown' || /[\r\n\s]/.test(s.ip)) continue;
+    if (!isFeedableIp(s.ip) || seen.has(s.ip)) continue;
     if (filters.canaryOnly && s.canaryReplays <= 0) continue;
     if (ttlMs !== undefined) {
       const last = Date.parse(s.lastSeen);
@@ -519,6 +538,7 @@ export function formatCrowdSecDecisions(
           : 'medium';
     const sev = eventsByIp?.get(s.ip) ?? fallbackSev;
     if (SEVERITY_RANK[sev] >= minRank) {
+      seen.add(s.ip);
       decisions.push({
         origin: 'tokenmire',
         type: 'ban',
