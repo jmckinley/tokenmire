@@ -2,6 +2,19 @@
 
 All notable changes to **TokenMire** are documented in this file.
 
+## [1.5.0] - 2026-12-28
+
+### Added
+- **Runtime-neutral Edge & Vercel Edge Middleware adapter (`src/adapters/edge.ts`):** adds `createEdgeHandler` and `createVercelEdgeMiddleware` using pure Web Standard Fetch APIs (zero `node:*`, `Buffer`, or `process` dependencies) for Vercel Edge, Deno Deploy, Bun, and WinterCG runtimes, with `ctx.remoteAddress` support for direct-facing runtimes.
+- **CrowdSec decision feed (`/_tarpit/siem/crowdsec`):** exposes active attacker IPs as CrowdSec-compatible ban decisions (`formatCrowdSecDecisions` in `src/core/siem.ts`) with fail-closed query parameter validation (`min_severity`, `canary_only`, `ttl_sec`) and global `TARPIT_DO` aggregation support.
+- **Expanded live `workerd` verification (`scripts/verify-workerd.ts`, 13/13 checks):** adds Check #12 proving real SQLite `TokenMireStateDO` `alarm()` persistence across a hard `workerd` kill and restart, and Check #13 proving a live RFC 6455 WebSocket echo round-trip plus `UPSTREAM_TIMEOUT_MS` `504` handling through `UPSTREAM_ORIGIN`.
+- **Adversarial test expansion (823 total tests):** expanded `tests/v1-5-edge-crowdsec.test.ts` to 59 tests covering Edge adapter proxy trust, hook fault isolation, strict IP validation, TTL boundary clamping, and WebSocket framing edge cases.
+
+### Security & Hardening
+- **`createEdgeHandler` proxy trust (`src/adapters/edge.ts`):** defaults to `TRUSTED_PROXY=none` so direct-facing runtimes (Deno, Bun, Fastly) cannot have `X-Forwarded-For` spoofed into ban feeds; `createVercelEdgeMiddleware` retains `xff` trust where Vercel overwrites the header.
+- **Hook fault isolation (`src/adapters/edge.ts`):** isolates throwing `onEvent` and `waitUntil` callbacks so host hook errors cannot disable the decoy response or fail open to the real app.
+- **Strict IP validation and deduplication on ban feeds (`src/core/siem.ts`):** both `/siem/crowdsec` and `/siem/ioc` now accept only valid IPv4/IPv6 addresses (`isValidIp`), deduplicate IPs, and clamp invalid direct-call TTLs to the default duration.
+
 ## [1.4.0] - 2026-12-26
 
 ### Added

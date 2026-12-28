@@ -128,6 +128,7 @@ All pull feeds require `Authorization: Bearer <DASHBOARD_TOKEN>` (or `?token=<DA
 | `GET /_tarpit/siem/canaries` | JSON + CloudTrail KQL/Splunk | AWS CloudTrail, Okta, SIEM watchlists |
 | `GET /_tarpit/siem/ndjson` | Raw NDJSON (`?since=<iso>`) | Vector, Fluent Bit, Cribl, custom scripts |
 | `GET /_tarpit/siem/ioc` | Plain-text IP list (`?min_severity=high`) | Cloudflare WAF, AWS WAF, Palo Alto EDL |
+| `GET /_tarpit/siem/crowdsec` | CrowdSec Decisions JSON (`?min_severity=high&ttl_sec=14400`) | CrowdSec LAPI / Bouncers |
 
 ### Push SIEM Forwarding (Splunk HEC / Sentinel / Datadog)
 Stream every trapped event immediately (independent of Slack alert cooldowns):

@@ -220,7 +220,27 @@ location / {
 
 ---
 
-## 6. Production Hardening Checklist
+## 6. Option E: Vercel Edge, Deno Deploy & Bun (`src/adapters/edge.ts`)
+
+TokenMire ships a runtime-neutral Web Standard Fetch adapter with zero Node.js dependencies.
+
+```ts
+// Vercel Edge Middleware (middleware.ts)
+import { createVercelEdgeMiddleware } from './src/adapters/edge.ts';
+
+export const middleware = createVercelEdgeMiddleware({
+  TARPIT_SEED: process.env.TARPIT_SEED,
+  DASHBOARD_TOKEN: process.env.DASHBOARD_TOKEN,
+  TARPIT_MODE: 'stealth',
+  AUTH_GATE_MODE: 'strict',
+});
+```
+
+For Deno Deploy, Bun, or Fastly Compute, use `createEdgeHandler(env)` and pass `{ remoteAddress, waitUntil }` in the context argument. `createEdgeHandler` defaults to `TRUSTED_PROXY=none` so direct-facing runtimes cannot have `X-Forwarded-For` spoofed into ban feeds; set `TRUSTED_PROXY=xff` only behind a reverse proxy that overwrites the header.
+
+---
+
+## 7. Production Hardening Checklist
 
 1. **Persistent Strong Seed:** Set a random 32+ character `TARPIT_SEED`. Never rely on the ephemeral fallback in multi-isolate Cloudflare Workers deployments.
 2. **Choose Your Operating Profile:**
