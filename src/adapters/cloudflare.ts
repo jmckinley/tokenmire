@@ -327,6 +327,7 @@ export function createCloudflareWorker(): CloudflareWorker {
         // override a populated isolate (an IOC blocklist must not silently shrink to nothing).
         if (snapshot && snapshot.totals.totalHits >= engine.getTelemetryTotals().totalHits) {
           try {
+            const kvHealth = engine.getKvHealth();
             const res = handleAdminAndSiemRequest(
               request,
               incoming,
@@ -335,6 +336,8 @@ export function createCloudflareWorker(): CloudflareWorker {
               snapshot.sessions,
               [],
               snapshot.epoch,
+              undefined,
+              kvHealth.enabled ? kvHealth : undefined,
             );
             if (res) return withStateScope(res, 'global');
           } catch {

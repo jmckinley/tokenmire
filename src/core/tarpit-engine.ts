@@ -39,7 +39,7 @@ import {
   sha256Hex8,
 } from './credential-gate.ts';
 import { extractClientIp, getRateLimitKey } from './client-ip.ts';
-import { KvCanaryStore } from './kv-canary-store.ts';
+import { KvCanaryStore, type KvHealthSnapshot, type KvWriteFailureInfo } from './kv-canary-store.ts';
 import {
   CadenceTracker,
   CanaryRegistry,
@@ -349,6 +349,8 @@ export class TarpitEngine {
       fetchFn?: typeof fetch;
       /** Optional shared KV (e.g. Cloudflare TARPIT_KV) for cross-isolate canary replay detection. */
       canaryStore?: KvNamespaceLike;
+      /** Optional callback invoked when a TARPIT_KV write fails (e.g. daily quota exhaustion). */
+      onKvWriteError?: (info: KvWriteFailureInfo) => void;
       /**
        * True when nothing sits behind the engine (Worker without UPSTREAM_ORIGIN, standalone Node server).
        * Under ROOT_LURES=auto the fixed paths /v1/models, /v1/chat/completions and /mcp are claimed only then.
@@ -368,7 +370,14 @@ export class TarpitEngine {
     this.canaryRegistry = new CanaryRegistry(2000);
     this.cadenceTracker = new CadenceTracker(2000);
     this.onEvent = options?.onEvent;
-    this.kvCanaries = new KvCanaryStore(config, options?.canaryStore);
+    this.kvCanaries = new KvCanaryStore(config, options?.canaryStore, {
+      onKvWriteError: options?.onKvWriteError,
+    });
+  }
+
+  /** Returns operational health for the optional TARPIT_KV store (surfaces quota exhaustion / write failures). */
+  getKvHealth(nowMs = Date.now()): KvHealthSnapshot {
+    return this.kvCanaries.getHealth(nowMs);
   }
 
   /**
@@ -1215,6 +1224,7 @@ export class TarpitEngine {
         () => this.canaryRegistry.list(),
         this.epoch,
         nowMs,
+        this.kvCanaries.enabled ? this.kvCanaries.getHealth(nowMs) : undefined,
       );
       if (adminRes) {
         return { matched: true, response: adminRes };

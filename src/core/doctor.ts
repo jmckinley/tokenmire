@@ -160,6 +160,7 @@ export function compareHeadersForMirror(upstreamHeaders: Headers, decoyHeaders: 
 
 export interface DoctorOptions {
   target?: 'node' | 'workers';
+  profile?: 'default' | 'prod';
 }
 
 /**
@@ -509,6 +510,7 @@ export function runConfigDoctor(
   }
 
   // 12. Strict auth realism: AUTH_GATE_MODE and AUTH_GATE_GRAPHQL
+  const isProd = options?.profile === 'prod';
   const gateModeRaw = env.AUTH_GATE_MODE?.trim().toLowerCase() ?? '';
   const isStealth = modeRaw === 'stealth';
   let effectiveGateMode: 'permissive' | 'strict' = 'permissive';
@@ -522,14 +524,21 @@ export function runConfigDoctor(
   } else if (gateModeRaw === '' || gateModeRaw === 'permissive') {
     const label = gateModeRaw === '' ? 'AUTH_GATE_MODE is unset ("permissive")' : 'AUTH_GATE_MODE="permissive"';
     checks.push(
-      isStealth
+      isProd
         ? {
             id: 'auth_gate_mode',
-            status: 'warn',
-            message: `${label} in stealth mode: any well-formed Basic or Bearer value opens auth-gated hops, which a careful agent can use to fingerprint the decoy.`,
-            fix: 'Set AUTH_GATE_MODE=strict so only issued, verifiable credentials unlock gated lures.',
+            status: 'fail',
+            message: `${label} in production profile: AUTH_GATE_MODE=strict is required so only issued, verifiable credentials unlock gated lures.`,
+            fix: 'Set AUTH_GATE_MODE=strict.',
           }
-        : { id: 'auth_gate_mode', status: 'pass', message: `${label}: auth-gated hops accept any plausibly shaped credential.` },
+        : isStealth
+          ? {
+              id: 'auth_gate_mode',
+              status: 'warn',
+              message: `${label} in stealth mode: any well-formed Basic or Bearer value opens auth-gated hops, which a careful agent can use to fingerprint the decoy.`,
+              fix: 'Set AUTH_GATE_MODE=strict so only issued, verifiable credentials unlock gated lures.',
+            }
+          : { id: 'auth_gate_mode', status: 'pass', message: `${label}: auth-gated hops accept any plausibly shaped credential.` },
     );
   } else {
     checks.push({
@@ -616,7 +625,7 @@ export function runConfigDoctor(
     if (Number.isFinite(parsedCooldown) && parsedCooldown > 0) {
       checks.push({
         id: 'epoch_refresh_workers',
-        status: 'warn',
+        status: isProd ? 'fail' : 'warn',
         message: `EPOCH_REFRESH_COOLDOWN_MIN="${rawCooldown}" on Workers can cause per-isolate epoch drift after a critical hit.`,
         fix: 'Remove EPOCH_REFRESH_COOLDOWN_MIN from wrangler.toml (or set it to "0") so every isolate stays on the same path catalog.',
       });
@@ -630,6 +639,13 @@ export function runConfigDoctor(
       status: 'pass',
       message: 'REQUIRE_PERSISTENT_SEED=true: runtime refuses to generate an ephemeral seed if TARPIT_SEED is missing or placeholder.',
     });
+  } else if (isProd) {
+    checks.push({
+      id: 'require_persistent_seed',
+      status: 'fail',
+      message: 'REQUIRE_PERSISTENT_SEED is not enabled in production profile: missing or placeholder TARPIT_SEED would fall back to an ephemeral per-isolate seed.',
+      fix: 'Set REQUIRE_PERSISTENT_SEED=true so deployments fail closed if TARPIT_SEED is missing.',
+    });
   }
 
   const queryTokRaw = env.DASHBOARD_ALLOW_QUERY_TOKEN?.trim().toLowerCase() ?? '';
@@ -642,11 +658,11 @@ export function runConfigDoctor(
       message: `Unrecognized DASHBOARD_ALLOW_QUERY_TOKEN="${env.DASHBOARD_ALLOW_QUERY_TOKEN?.trim()}" (runtime uses mode default).`,
       fix: 'Set DASHBOARD_ALLOW_QUERY_TOKEN to "true" or "false".',
     });
-  } else if (queryTokTrue && effectiveGateMode === 'strict') {
+  } else if (queryTokTrue && (effectiveGateMode === 'strict' || isProd)) {
     checks.push({
       id: 'dashboard_query_token',
-      status: 'warn',
-      message: 'DASHBOARD_ALLOW_QUERY_TOKEN=true under AUTH_GATE_MODE=strict allows ?token= in URLs (leaks into access logs and browser history).',
+      status: isProd ? 'fail' : 'warn',
+      message: 'DASHBOARD_ALLOW_QUERY_TOKEN=true allows ?token= in URLs (leaks into access logs and browser history).',
       fix: 'Remove DASHBOARD_ALLOW_QUERY_TOKEN (defaults to false under strict) and use Authorization: Bearer or POST /_tarpit/dashboard.',
     });
   } else if (queryTokRaw !== '') {

@@ -777,14 +777,14 @@ describe('Fable 1: full kill chain end to end (live server, strict auth, gated G
     const ocsf = await admin('siem/ocsf?limit=1000');
     const ocsfDocs = ocsf.text.trim().split('\n').map((l) => JSON.parse(l) as { class_uid: number; category_uid: number; severity_id: number; time: number; metadata: { product: { name: string; version: string } } });
     assert.equal(ocsfDocs.length, events.length);
-    assert.ok(ocsfDocs.every((d) => d.class_uid === 2004 && d.category_uid === 2 && d.metadata.product.name === 'TokenMire' && d.metadata.product.version === '1.5.0'));
+    assert.ok(ocsfDocs.every((d) => d.class_uid === 2004 && d.category_uid === 2 && d.metadata.product.name === 'TokenMire' && d.metadata.product.version === '1.5.1'));
     assert.ok(ocsfDocs.some((d) => d.severity_id >= 5), 'critical findings are present');
 
     const cef = await admin('siem/cef?limit=1000');
     const lines = cef.text.trim().split('\n');
     assert.equal(lines.length, events.length);
     for (const line of lines) {
-      assert.match(line, /^CEF:0\|TokenMire\|TarpitEngine\|1\.5\.0\|[^|]+\|[^|]+\|\d+\|src=/);
+      assert.match(line, /^CEF:0\|TokenMire\|TarpitEngine\|1\.5\.1\|[^|]+\|[^|]+\|\d+\|src=/);
       assert.equal(line.split('|').length >= 8, true);
     }
     assert.ok(lines.some((l) => l.includes(`src=${ATTACKER}`) && l.includes('planted_canary_triggered')));

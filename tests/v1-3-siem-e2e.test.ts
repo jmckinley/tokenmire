@@ -226,7 +226,7 @@ describe('v1.3 SIEM E2E: push forwarding to real local collectors', () => {
       assert.ok(Number.isInteger(doc.severity_id) && doc.severity_id >= 1 && doc.severity_id <= 6, String(doc.severity_id));
       severities.add(doc.severity_id);
       assert.equal(doc.metadata.version, '1.3.0');
-      assert.equal(doc.metadata.product.version, '1.5.0');
+      assert.equal(doc.metadata.product.version, '1.5.1');
       assert.ok(doc.finding_info.attacks.length > 0);
       for (const a of doc.finding_info.attacks) {
         assert.match(a.technique.uid, TECHNIQUE_RE);
@@ -243,7 +243,7 @@ describe('v1.3 SIEM E2E: push forwarding to real local collectors', () => {
     for (const p of pushes) {
       assert.match(String(p.headers['content-type']), /^text\/plain/);
       // Established CEF contract since v1.0: device vendor TokenMire, device product TarpitEngine
-      assert.ok(p.body.startsWith('CEF:0|TokenMire|TarpitEngine|1.5.0|'), p.body.slice(0, 80));
+      assert.ok(p.body.startsWith('CEF:0|TokenMire|TarpitEngine|1.5.1|'), p.body.slice(0, 80));
       const cs4 = p.body.match(/(?:^| )cs4=(\S+) cs4Label=MitreAttack(?: |$)/);
       assert.ok(cs4, 'cs4 / cs4Label=MitreAttack present');
       for (const id of cs4[1]!.split(',')) assert.match(id, TECHNIQUE_RE);

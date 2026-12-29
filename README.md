@@ -9,7 +9,7 @@
 
 A zero-dependency passive tarpit and deception utility built to slow down autonomous offensive AI agents (such as ARTEX, ScopeWeaver, AntiFox, and PentAGI), consume their LLM token budgets, and emit MITRE-enriched SIEM and alert telemetry.
 
-**Documentation:** **[Installation Guide](./docs/INSTALLATION.md)** · **[User & Operator Guide](./docs/USER_GUIDE.md)** · **[Integration Recipes](./docs/SETUP.md)** · **[Overview & Comparison Deck](./docs/TokenMire-Overview-Deck.pdf)** · **[v1.5.0 Release](https://github.com/jmckinley/tokenmire/releases/tag/v1.5.0)** · **[Landing Page](https://jmckinley.github.io/tokenmire/)**
+**Documentation:** **[Installation Guide](./docs/INSTALLATION.md)** · **[User & Operator Guide](./docs/USER_GUIDE.md)** · **[Integration Recipes](./docs/SETUP.md)** · **[Overview & Comparison Deck](./docs/TokenMire-Overview-Deck.pdf)** · **[v1.5.1 Release](https://github.com/jmckinley/tokenmire/releases/tag/v1.5.1)** · **[Landing Page](https://jmckinley.github.io/tokenmire/)**
 
 > **Disclaimer:** TokenMire is provided **"AS IS"** with **no warranty and no liability** (see [LICENSE](./LICENSE) and [Disclaimer](#disclaimer--limitation-of-liability) below). It is not legal or security advice and does not guarantee prevention or detection of any attack. Deploy only on infrastructure you own or are authorized to protect, at your own risk.
 

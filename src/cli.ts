@@ -23,7 +23,7 @@ function loadDotEnvIfPresent(envPath = path.resolve(process.cwd(), '.env')): Rec
   }
 }
 
-const BOOLEAN_FLAGS = new Set(['non-interactive', 'send', 'force']);
+const BOOLEAN_FLAGS = new Set(['non-interactive', 'send', 'force', 'prod']);
 
 function parseArgs(argv: string[]): { cmd: string; flags: Record<string, string> } {
   const cmd = argv[0] ?? 'help';
@@ -310,9 +310,25 @@ async function runDoctor(flags: Record<string, string>): Promise<void> {
     if (fs.existsSync(envFile)) loadedLabel = `loaded ${path.basename(envFile)}`;
   }
   const mergedEnv: Record<string, string | undefined> = { ...fileEnv, ...process.env };
+  const badProdEquals = process.argv.slice(2).some((a) => a.startsWith('--prod='));
+  if (badProdEquals) {
+    console.error('Invalid flag syntax: use --prod (boolean) or --profile prod.');
+    process.exitCode = 1;
+    return;
+  }
+  const rawProfile = flags.profile?.trim().toLowerCase();
+  if (rawProfile !== undefined && rawProfile !== 'default' && rawProfile !== 'prod' && rawProfile !== 'production') {
+    console.error(`Invalid --profile="${flags.profile}": expected "default" or "prod".`);
+    process.exitCode = 1;
+    return;
+  }
+  const isProd = flags.prod === 'true' || rawProfile === 'prod' || rawProfile === 'production';
+  const doctorOpts = target || isProd
+    ? { ...(target ? { target } : {}), ...(isProd ? { profile: 'prod' as const } : {}) }
+    : undefined;
 
-  const report = runConfigDoctor(mergedEnv, undefined, target ? { target } : undefined);
-  console.log(`\nTokenMire Config Doctor (${loadedLabel}${target ? `, target=${target}` : ''})`);
+  const report = runConfigDoctor(mergedEnv, undefined, doctorOpts);
+  console.log(`\nTokenMire Config Doctor (${loadedLabel}${target ? `, target=${target}` : ''}${isProd ? ', profile=prod' : ''})`);
   console.log('-----------------------------------------------------------');
   for (const c of report.checks) {
     const icon = c.status === 'pass' ? '[PASS]' : c.status === 'warn' ? '[WARN]' : '[FAIL]';
@@ -433,7 +449,7 @@ if (cmd === 'init') {
 } else {
   console.log('TokenMire CLI — Usage:');
   console.log('  node src/cli.ts init [--non-interactive] [--org acme] [--out .env] [--force]');
-  console.log('  node src/cli.ts doctor [--env .env] [--wrangler [wrangler.toml]] [--target node|workers] [--compare https://your-origin.example/]');
+  console.log('  node src/cli.ts doctor [--env .env] [--wrangler [wrangler.toml]] [--target node|workers] [--prod] [--compare https://your-origin.example/]');
   console.log('  node src/cli.ts mint-canary --type <mcp|kubeconfig|webhook|s3|env> --label <name> --origin <https://...> [--seed <seed>]');
   console.log('  node src/cli.ts paths --seed <unique-seed> [--org acme] [--per 6] [--rotate 24]');
   console.log('  node src/cli.ts test-alert [--format slack|discord|pagerduty|generic] [--webhook <url> --send]');

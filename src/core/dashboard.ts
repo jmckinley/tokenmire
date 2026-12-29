@@ -9,6 +9,7 @@ import {
   formatOcsfNdjson,
   formatStixBundle,
 } from './siem.ts';
+import type { KvHealthSnapshot } from './kv-canary-store.ts';
 import type { AlertSeverity, AttackerSessionSummary, CanaryArtifact, TarpitConfig, TarpitEvent } from './types.ts';
 
 /**
@@ -383,6 +384,8 @@ export function handleAdminAndSiemRequest(
   epoch = 0,
   /** Clock for time-relative feed filters (?ttl_sec=); defaults to Date.now(). */
   nowMs = Date.now(),
+  /** Optional KV canary store health (included in /api/stats when TARPIT_KV is bound). */
+  kvHealth?: KvHealthSnapshot,
 ): Response | null {
   const prefix = normalizeAdminPrefix(config.adminPathPrefix);
   const sub = adminSubpath(url, prefix);
@@ -434,6 +437,7 @@ export function handleAdminAndSiemRequest(
         totals: telemetry.getTotals(),
         sessions: resolveSessions(),
         recentEvents: telemetry.getEvents(since, limit),
+        ...(kvHealth ? { kvHealth } : {}),
       }),
       {
         status: 200,

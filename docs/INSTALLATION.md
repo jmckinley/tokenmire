@@ -248,5 +248,5 @@ For Deno Deploy, Bun, or Fastly Compute, use `createEdgeHandler(env)` and pass `
    - **Active Delay / Token-Burn Tarpit:** `TARPIT_MODE=tarpit`, `THROTTLE_AFTER_HITS=2`, `HEAD_MATCH_TTFB=true`, `AUTH_GATE_LABYRINTH=true`.
 3. **Wire Out-of-Band Alerts:** Configure `ALERT_WEBHOOK_URL` (Slack, Discord, or PagerDuty) and/or `SIEM_PUSH_URL` (Splunk HEC, Sentinel, Elastic) so every isolate pushes alerts globally.
 4. **Match Origin Headers:** Run `node src/cli.ts doctor --compare <origin-url>` and set `MIRROR_HEADERS_JSON`.
-5. **Run Preflight Validation:** Run `npm run doctor` after any `.env` change and confirm `0 failed`.
+5. **Run Preflight Validation:** Run `npm run doctor` (or `node src/cli.ts doctor --prod` for fail-closed production checks) after any `.env` change and confirm `0 failed`.
 6. **Protect Your Admin Token:** Never expose `DASHBOARD_TOKEN` in public links or client-side code. Use `Authorization: Bearer <DASHBOARD_TOKEN>` for dashboard and SIEM pulls.

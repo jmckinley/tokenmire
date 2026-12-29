@@ -18,6 +18,32 @@ const KV_WRITE_BUDGET_WINDOW_MS = 60_000;
 const KV_WRITE_BUDGET_MAX_IPS = 2000;
 /** Bound on the "already written to KV" value set; evicted values are simply offered to KV again. */
 const KV_PERSISTED_MAX = 5000;
+const KV_WARN_COOLDOWN_MS = 60_000;
+const KV_DEGRADED_WINDOW_MS = 5 * 60_000;
+const KV_QUOTA_DEGRADED_WINDOW_MS = 24 * 60 * 60_000;
+const KV_QUOTA_ERROR_RE = /\b429\b|too many requests|quota|(?:rate|daily|write)\s+limit|limit exceeded/i;
+
+export interface KvWriteFailureInfo {
+  quotaExhausted: boolean;
+  error: string;
+  at: number;
+  writeFailureCount: number;
+  quotaExhaustedCount: number;
+}
+
+export interface KvHealthSnapshot {
+  enabled: boolean;
+  degraded: boolean;
+  writeFailureCount: number;
+  quotaExhaustedCount: number;
+  lastErrorAt: string | null;
+  lastError: string | null;
+}
+
+function sanitizeKvError(err: unknown): string {
+  const raw = err instanceof Error ? `${err.name}: ${err.message}` : String(err ?? 'unknown error');
+  return raw.replace(/[\r\n\t]+/g, ' ').replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 160) || 'unknown error';
+}
 
 export async function kvCanaryKey(value: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', TEXT_ENCODER.encode(value));
@@ -66,20 +92,79 @@ export function parseKvCanary(raw: string, expectedValue: string): CanaryArtifac
 export class KvCanaryStore {
   private readonly config: TarpitConfig;
   private readonly store?: KvNamespaceLike;
+  private readonly onKvWriteError?: (info: KvWriteFailureInfo) => void;
   readonly kvMissCache = new Map<string, number>();
   readonly kvWritesByIp = new Map<string, { windowMin: number; count: number }>();
   /** Canary values written (or queued) to KV by this isolate, tracked separately from the local registry. */
   readonly kvPersistedKeys = new Set<string>();
+  private writeFailureCount = 0;
+  private quotaExhaustedCount = 0;
+  private lastErrorAtMs: number | null = null;
+  private lastQuotaAtMs: number | null = null;
+  private lastError: string | null = null;
+  private lastWarnAtMs = -Infinity;
 
   /** `config` is read live: maxKvWritesPerIpPerMinute may change at runtime. */
-  constructor(config: TarpitConfig, store?: KvNamespaceLike) {
+  constructor(
+    config: TarpitConfig,
+    store?: KvNamespaceLike,
+    options?: { onKvWriteError?: (info: KvWriteFailureInfo) => void },
+  ) {
     this.config = config;
     this.store = store;
+    this.onKvWriteError = options?.onKvWriteError;
   }
 
   /** True when a shared KV store backs this instance. */
   get enabled(): boolean {
     return this.store !== undefined;
+  }
+
+  /** Operational health summary for TARPIT_KV writes (surfaces quota exhaustion and recent write errors). */
+  getHealth(nowMs = Date.now()): KvHealthSnapshot {
+    const recentError = this.lastErrorAtMs !== null && nowMs - this.lastErrorAtMs <= KV_DEGRADED_WINDOW_MS;
+    const recentQuota = this.lastQuotaAtMs !== null && nowMs - this.lastQuotaAtMs <= KV_QUOTA_DEGRADED_WINDOW_MS;
+    return {
+      enabled: this.enabled,
+      degraded: this.enabled && (recentQuota || recentError),
+      writeFailureCount: this.writeFailureCount,
+      quotaExhaustedCount: this.quotaExhaustedCount,
+      lastErrorAt: this.lastErrorAtMs !== null ? new Date(this.lastErrorAtMs).toISOString() : null,
+      lastError: this.lastError,
+    };
+  }
+
+  private recordWriteFailure(err: unknown, nowMs: number): void {
+    const message = sanitizeKvError(err);
+    const quotaExhausted = KV_QUOTA_ERROR_RE.test(message);
+    this.writeFailureCount += 1;
+    if (quotaExhausted) {
+      this.quotaExhaustedCount += 1;
+      this.lastQuotaAtMs = nowMs;
+    }
+    this.lastErrorAtMs = nowMs;
+    this.lastError = message;
+    const info: KvWriteFailureInfo = {
+      quotaExhausted,
+      error: message,
+      at: nowMs,
+      writeFailureCount: this.writeFailureCount,
+      quotaExhaustedCount: this.quotaExhaustedCount,
+    };
+    if (this.onKvWriteError) {
+      try {
+        this.onKvWriteError(info);
+      } catch {
+        // Never allow a caller hook to disrupt canary persistence or request handling
+      }
+    }
+    if (nowMs - this.lastWarnAtMs >= KV_WARN_COOLDOWN_MS) {
+      this.lastWarnAtMs = nowMs;
+      const reason = quotaExhausted ? 'quota exhausted' : 'write failed';
+      console.warn(
+        `[tokenmire] WARNING: TARPIT_KV ${reason} (${message}); cross-isolate canary replay detection may be degraded (failures=${this.writeFailureCount}, quota=${this.quotaExhaustedCount}).`,
+      );
+    }
   }
 
   isKvMissCached(token: string, nowMs: number): boolean {
@@ -209,6 +294,7 @@ export class KvCanaryStore {
           await store.put(key, JSON.stringify(c), { expirationTtl: KV_CANARY_TTL_SEC });
         } catch (err) {
           this.kvPersistedKeys.delete(c.value);
+          this.recordWriteFailure(err, nowMs);
           throw err;
         }
       }),

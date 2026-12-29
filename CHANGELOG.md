@@ -2,6 +2,13 @@
 
 All notable changes to **TokenMire** are documented in this file.
 
+## [1.5.1] - 2026-12-29
+
+### Added
+- **Fail-closed production doctor profile (`doctor --prod` / `--profile prod`):** upgrades missing `REQUIRE_PERSISTENT_SEED`, permissive `AUTH_GATE_MODE`, `DASHBOARD_ALLOW_QUERY_TOKEN=true`, and Workers `EPOCH_REFRESH_COOLDOWN_MIN > 0` from warnings to hard failures (exit code `1`), and rejects near-miss flag spellings (`--prod=true`, unknown `--profile`) fail-closed (`src/core/doctor.ts`, `src/cli.ts`).
+- **KV quota exhaustion & write failure visibility (`src/core/kv-canary-store.ts`):** tracks `writeFailureCount`, `quotaExhaustedCount`, `lastErrorAt`, sanitized `lastError`, and `degraded` state (5-minute transient window, 24-hour quota recovery window), emits rate-limited `console.warn` logs (max once per 60 seconds), supports fault-isolated `onKvWriteError` hooks, and exposes `kvHealth` on authenticated `/_tarpit/api/stats` responses whenever `TARPIT_KV` is bound.
+- **Container supply-chain hardening (`.github/workflows/release.yml`):** builds the candidate container locally with release tags/labels, scans it with SHA-pinned Trivy (`exit-code: 1` on fixable `CRITICAL`), generates and uploads an SPDX SBOM artifact (`anchore/sbom-action`), pushes the verified image to GHCR, and publishes GitHub build provenance attestation (`actions/attest-build-provenance`).
+
 ## [1.5.0] - 2026-12-28
 
 ### Added
